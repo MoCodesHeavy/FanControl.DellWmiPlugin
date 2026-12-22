@@ -1,0 +1,145 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace FanControl.DellWmiPlugin.Tests
+{
+    /// <summary>What a simulated BIOS does when control is taken away without choosing a stage.</summary>
+    public enum OnTake
+    {
+        /// <summary>Goes back to the last stage that was set.</summary>
+        LastStage,
+        /// <summary>The fan keeps the speed it has.</summary>
+        KeepSpeed,
+        /// <summary>The BIOS carries on until a stage is set.</summary>
+        BiosCarriesOn,
+    }
+
+    /// <summary>A Dell laptop with a configurable BIOS. Fans ramp, readings jitter, and nothing here is instant.</summary>
+    internal sealed class SimLaptop : ISmm
+    {
+        private sealed class Fan
+        {
+            public double Rpm;
+            public double Manual;
+            public int Stage = 1;
+            public bool Bios = true;
+        }
+
+        public string Name = "";
+        public int[] Listed = { 0, 2500, 4900, 6600 };
+        public int[] Real;                      // null: the BIOS list is true
+        public int? HandBackStage;              // the "magic" stage of some models
+        public OnTake OnTake = OnTake.LastStage;
+        public BiosSwitch Switch = BiosSwitch.Standard;
+        public bool RejectsSwitch;
+        public bool IgnoresStages;              // accepts everything, changes nothing
+        public bool ListsNothing;
+        public bool AnswersAnyStage;            // repeats the last listed RPM for made-up stage numbers
+        public int Units = 1;                   // old models report RPM / 30
+        public readonly HashSet<int> DeadFans = new HashSet<int>();
+        public Func<double, double> Cpu = t => 50;
+        public Func<double, double> BiosTarget = t => 3200;
+        public Action<uint, uint> BeforeCall;
+
+        public double Time;
+        public bool BiosInControl = true;
+        public readonly List<string> Writes = new List<string>();
+        private readonly Fan[] _fans;
+        private int _reads;
+
+        public SimLaptop(int fans = 2)
+        {
+            _fans = Enumerable.Range(0, fans).Select(i => new Fan { Rpm = 3200 }).ToArray();
+        }
+
+        public double Rpm(int fan) => _fans[fan].Rpm;
+        public void Knock(int fan, double rpm) => _fans[fan].Manual = rpm;
+        private double RealRpm(int stage) => (Real ?? Listed)[Math.Min(stage, (Real ?? Listed).Length - 1)];
+
+        public void Step(double seconds)
+        {
+            for (double left = seconds; left > 1e-9; left -= 0.1)
+            {
+                double dt = Math.Min(0.1, left);
+                Time += dt;
+                for (int i = 0; i < _fans.Length; i++)
+                {
+                    var f = _fans[i];
+                    double target = DeadFans.Contains(i) ? 0 : BiosInControl || f.Bios || IgnoresStages ? BiosTarget(Time) : f.Manual;
+                    f.Rpm = f.Rpm < target ? Math.Min(target, f.Rpm + 1100 * dt) : Math.Max(target, f.Rpm - 800 * dt);
+                }
+            }
+        }
+
+        public bool TryCall(uint eax, uint ebx, out uint eaxOut, out uint edxOut)
+        {
+            BeforeCall?.Invoke(eax, ebx);
+            edxOut = 0;
+            eaxOut = 0xFFFF;
+            int n = (int)(ebx & 0xFF), stage = (int)(ebx >> 8 & 0xFF);
+
+            if (eax == Switch.Off || eax == Switch.On)
+            {
+                Writes.Add(eax == Switch.Off ? "take" : "give");
+                if (RejectsSwitch)
+                    return false;
+                if (eax == Switch.Off)
+                {
+                    BiosInControl = false;
+                    foreach (var f in _fans)
+                    {
+                        f.Bios = OnTake == OnTake.BiosCarriesOn;
+                        f.Manual = OnTake == OnTake.KeepSpeed ? f.Rpm : RealRpm(f.Stage);
+                    }
+                }
+                else
+                {
+                    BiosInControl = true;
+                }
+                eaxOut = 0;
+                return true;
+            }
+            if (eax == DellSmm.GetTemp || eax == DellSmm.GetTempType)
+            {
+                if (n > 1)
+                    return false;
+                eaxOut = eax == DellSmm.GetTempType ? (n == 0 ? 0u : 4u) : n == 0 ? (uint)Cpu(Time) : 38u;
+                return true;
+            }
+            if (n >= _fans.Length)
+                return false;
+
+            var fan = _fans[n];
+            switch (eax)
+            {
+                case DellSmm.GetNomSpeed:
+                    if (ListsNothing || (stage >= Listed.Length && !AnswersAnyStage))
+                        return false;
+                    eaxOut = (uint)(Listed[Math.Min(stage, Listed.Length - 1)] / Units);
+                    return true;
+                case DellSmm.GetFanSpeed:
+                    double jitter = fan.Rpm > 0 ? (_reads++ * 7 % 41) - 20 : 0;
+                    eaxOut = (uint)((fan.Rpm + jitter) / Units);
+                    return true;
+                case DellSmm.GetFanState:
+                    eaxOut = BiosInControl || fan.Bios ? (fan.Rpm > 0 ? 1u : 0u) : (uint)fan.Stage;
+                    return true;
+                case DellSmm.SetFanState:
+                    Writes.Add("fan" + n + "=" + stage);
+                    if (!BiosInControl)
+                    {
+                        fan.Stage = stage;
+                        fan.Bios = stage == HandBackStage;
+                        fan.Manual = RealRpm(stage);
+                    }
+                    eaxOut = 0;
+                    return true;
+                default:
+                    throw new InvalidOperationException("Undocumented SMM command 0x" + eax.ToString("x"));
+            }
+        }
+
+        public void Dispose() { }
+    }
+}

@@ -1,0 +1,243 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace FanControl.DellWmiPlugin
+{
+    internal enum ScanState { Waiting, Running, Finished, GaveUp }
+
+    /// <summary>
+    /// Runs every fan stage once and measures what it does. Advanced by <see cref="Tick"/> about once a second,
+    /// after <see cref="FanHardware.Poll"/>. The caller must leave the fans alone while it is running.
+    /// </summary>
+    internal sealed class FanScanner
+    {
+        public const float StopTemp = 85;
+        private const float StartTemp = 70;
+        private const double SettleInSeconds = 15;
+        private const double CoolSeconds = 10;
+        private const double RetrySeconds = 600;
+        private const double LongestPause = 10;
+        private const int MaxAttempts = 3;
+        private const float MinGapRpm = 800;
+        private const float MinGapRatio = 1.3f;
+
+        private readonly FanHardware _hw;
+        private readonly Action<string> _checkpoint;
+        private readonly Action<string> _log;
+
+        private IEnumerator<bool> _steps;
+        private List<TempChannel> _guarded;
+        private double _now;
+        private double _started;
+        private double? _firstTick;
+        private double? _coolSince;
+        private double _notBefore;
+        private int _attempts;
+        private int _missedCpu;
+        private string _step;
+
+        public ScanState State { get; private set; }
+        public ScanResult Result { get; private set; }
+
+        /// <param name="checkpoint">Called with the name of each step before it is taken, and with null once BIOS control is back.</param>
+        public FanScanner(FanHardware hw, Action<string> checkpoint, Action<string> log)
+        {
+            _hw = hw;
+            _checkpoint = checkpoint;
+            _log = log;
+        }
+
+        public ScanState Tick(double now)
+        {
+            double pause = _firstTick.HasValue ? now - _now : 0;
+            _now = now;
+            _firstTick = _firstTick ?? now;
+
+            if (State == ScanState.Waiting && ReadyToStart())
+                Start();
+            else if (State == ScanState.Running)
+                Advance(pause);
+            return State;
+        }
+
+        /// <summary>Stops a running scan and gives the fans back to the BIOS. Safe to call at any time.</summary>
+        public void Stop(string reason)
+        {
+            if (State != ScanState.Running)
+                return;
+            _hw.GiveToBios();
+            _checkpoint(null);
+            _steps = null;
+            Result = null;
+            _coolSince = null;
+            _notBefore = _now + RetrySeconds;
+            State = _attempts < MaxAttempts ? ScanState.Waiting : ScanState.GaveUp;
+            _log("Fan scan stopped: " + reason + (State == ScanState.Waiting ? " It will be tried again later." : " It will be tried again at the next start."));
+        }
+
+        private bool ReadyToStart()
+        {
+            float? cpu = _hw.CpuTemp?.Value;
+            if (_hw.Fans.Count == 0 || !cpu.HasValue || cpu.Value > StartTemp)
+            {
+                _coolSince = null;
+                return false;
+            }
+            _coolSince = _coolSince ?? _now;
+            return _now - _coolSince.Value >= CoolSeconds && _now - _firstTick.Value >= SettleInSeconds && _now >= _notBefore;
+        }
+
+        private void Start()
+        {
+            _attempts++;
+            _started = _now;
+            _missedCpu = 0;
+            // A sensor already past the limit on a cool, idle laptop is stuck, not hot.
+            _guarded = _hw.Temps.Where(t => !(t.Value >= StopTemp)).ToList();
+            Result = new ScanResult { Switch = _hw.Switch.Name };
+            foreach (var fan in _hw.Fans)
+                Result.Fans.Add(new FanScan { Number = fan.Index + 1 });
+            State = ScanState.Running;
+            _log("Fan scan started. The fans will change speed for a minute or two.");
+            _steps = Steps().GetEnumerator();
+            Advance(0);
+        }
+
+        private void Advance(double pause)
+        {
+            var hot = _guarded.FirstOrDefault(t => t.Value >= StopTemp);
+            _missedCpu = _hw.CpuTemp.Value.HasValue ? 0 : _missedCpu + 1;
+            if (hot != null)
+                Stop(hot.Label + " reached " + hot.Value + " °C.");
+            else if (_missedCpu >= 3)
+                Stop("the CPU temperature can't be read.");
+            else if (pause > LongestPause)
+                Stop("the laptop was asleep.");
+            else
+            {
+                Result.Trace.Add(new TracePoint { Second = (int)Math.Round(_now - _started), Rpm = _hw.Fans.Select(f => (int?)f.Rpm).ToArray() });
+                if (_steps.MoveNext())
+                    return;
+                _hw.GiveToBios();
+                _checkpoint(null);
+                State = ScanState.Finished;
+            }
+        }
+
+        private void Step(string name)
+        {
+            _checkpoint(name);
+            // The step starts with the reading just taken; two steps in one update share it.
+            var point = Result.Trace[Result.Trace.Count - 1];
+            point.Step = point.Step == null ? name : point.Step + ", " + name;
+        }
+
+        private IEnumerable<bool> Steps()
+        {
+            var fans = _hw.Fans;
+            Func<FanChannel, FanScan> scanOf = f => Result.Fans[fans.IndexOf(f)];
+
+            Step("BIOS control");
+            var watch = new SettleWatch(fans, _now);
+            while (!watch.Done(_now))
+                yield return true;
+            foreach (var f in fans)
+                scanOf(f).BiosRpm = watch.Speed(f);
+
+            Step("Taking control");
+            Result.SwitchAccepted = _hw.TakeFromBios();
+            if (Result.SwitchAccepted && fans.Any(f => IsBetweenListed(f, scanOf(f).BiosRpm)))
+            {
+                watch = new SettleWatch(fans, _now);
+                do
+                    yield return true;
+                while (!watch.Done(_now));
+                foreach (var f in fans)
+                    scanOf(f).BiosRpmHeld = watch.Speed(f);
+            }
+
+            foreach (var f in fans)
+                for (int s = 0; s <= (f.NominalRpm != null ? f.NominalRpm.Length - 1 : f.TopStage); s++)
+                    scanOf(f).Stages.Add(new StageScan { Stage = s, Listed = f.Listed(s) });
+            if (!Result.SwitchAccepted)
+                yield break;
+
+            for (int s = 1; s <= fans.Max(f => f.TopStage); s++)
+            {
+                var running = fans.Where(f => s <= f.TopStage).ToList();
+                Step("Stage " + s);
+                foreach (var f in running)
+                    _hw.SetStage(f, s);
+                watch = new SettleWatch(running, _now);
+                do
+                    yield return true;
+                while (!watch.Done(_now));
+                foreach (var f in running)
+                {
+                    scanOf(f).Stage(s).Measured = watch.Speed(f);
+                    scanOf(f).Stage(s).State = f.State;
+                }
+            }
+
+            foreach (int biosSeconds in new[] { 0, 1 })
+            {
+                var targets = GapTargets(scanOf);
+                if (targets.Count == 0)
+                    yield break;
+                Step("Back to stage " + targets[0].LowStage);
+                foreach (var t in targets)
+                    _hw.SetStage(t.Fan, t.LowStage);
+                watch = new SettleWatch(targets.Select(t => t.Fan), _now);
+                do
+                    yield return true;
+                while (!watch.Done(_now));
+
+                Step("Holding a speed in between");
+                var others = fans.Where(f => targets.All(t => t.Fan != f)).ToDictionary(f => f, f => 1);
+                foreach (var step in SpeedHold.Run(_hw, targets, others, biosSeconds, () => _now))
+                    yield return step;
+
+                foreach (var t in targets)
+                    scanOf(t.Fan).Between = new BetweenScan { Low = t.LowStage, High = t.HighStage, Aimed = t.Aim, Held = t.Held };
+                if (targets.Any(t => scanOf(t.Fan).Between.Verdict(scanOf(t.Fan)) == Verdict.Level))
+                {
+                    Result.HoldSeconds = biosSeconds;
+                    yield break;
+                }
+            }
+        }
+
+        private static bool IsBetweenListed(FanChannel fan, float? rpm)
+        {
+            if (!(rpm > 0) || fan.NominalRpm == null)
+                return false;
+            return rpm < fan.NominalRpm[fan.TopStage] && fan.NominalRpm.All(listed => !FanScan.Close(listed, rpm.Value));
+        }
+
+        /// <summary>For each fan that has one, the widest gap between two neighbouring levels.</summary>
+        private List<SpeedHold.Target> GapTargets(Func<FanChannel, FanScan> scanOf)
+        {
+            var targets = new List<SpeedHold.Target>();
+            foreach (var fan in _hw.Fans)
+            {
+                var plan = LevelPlan.From(scanOf(fan));
+                if (plan == null)
+                    continue;
+                var gap = plan.Levels.Skip(1).Zip(plan.Levels.Skip(2), (low, high) => new { low, high })
+                    .Where(g => g.high.Rpm - g.low.Rpm >= MinGapRpm && g.high.Rpm >= MinGapRatio * g.low.Rpm)
+                    .OrderByDescending(g => g.high.Rpm - g.low.Rpm).FirstOrDefault();
+                if (gap == null)
+                    continue;
+
+                float aim = (gap.low.Rpm + gap.high.Rpm) / 2;
+                float? bios = scanOf(fan).BiosRpm;
+                // Aim away from the BIOS's own speed, or holding could not be told apart from the BIOS steering.
+                if (bios.HasValue && Math.Abs(bios.Value - aim) < 0.12f * aim)
+                    aim = gap.low.Rpm + (bios.Value > aim ? 0.35f : 0.65f) * (gap.high.Rpm - gap.low.Rpm);
+                targets.Add(new SpeedHold.Target { Fan = fan, LowStage = gap.low.Stage, HighStage = gap.high.Stage, Aim = (float)Math.Round(aim) });
+            }
+            return targets;
+        }
+    }
+}

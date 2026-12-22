@@ -1,0 +1,127 @@
+using System;
+using System.Collections.Generic;
+
+namespace FanControl.DellWmiPlugin
+{
+    internal enum Verdict { NotMeasured, Off, Level, SameAsLower, HandsBack, NoSpin }
+
+    /// <summary>One stage of one fan: what the BIOS lists and what the fan did.</summary>
+    internal sealed class StageScan
+    {
+        public int Stage;
+        public int? Listed;
+        public float? Measured;
+        /// <summary>The stage number the BIOS reported while this one was running.</summary>
+        public int? State;
+    }
+
+    /// <summary>The attempt to hold a speed between two stages.</summary>
+    internal sealed class BetweenScan
+    {
+        public int Low;
+        public int High;
+        public float Aimed;
+        public float? Held;
+
+        public Verdict Verdict(FanScan fan)
+        {
+            if (!Held.HasValue)
+                return DellWmiPlugin.Verdict.NotMeasured;
+            float low = fan.Stage(Low)?.Measured ?? 0, high = fan.Stage(High)?.Measured ?? 0;
+            if (!InGap(Held.Value, low, high))
+                return DellWmiPlugin.Verdict.SameAsLower;
+            // Landing on the BIOS's own speed instead of the one we aimed for means the BIOS is still steering.
+            bool biosSpeed = fan.BiosRpm.HasValue && FanScan.Close(Held.Value, fan.BiosRpm.Value) && !FanScan.Close(Held.Value, Aimed);
+            return biosSpeed ? DellWmiPlugin.Verdict.HandsBack : DellWmiPlugin.Verdict.Level;
+        }
+
+        /// <summary>Clearly between two speeds: at least 15% of the gap away from both.</summary>
+        public static bool InGap(float rpm, float low, float high) =>
+            rpm >= low + 0.15f * (high - low) && rpm <= high - 0.15f * (high - low);
+    }
+
+    /// <summary>Everything measured on one fan. Verdicts are derived, never stored.</summary>
+    internal sealed class FanScan
+    {
+        private const float SameSpeed = 0.08f;
+        private const float ListedTolerance = 0.12f;
+        private const float SpinningRpm = 200;
+
+        public int Number;
+        public float? BiosRpm;
+        /// <summary>Speed after taking control from the BIOS without choosing a stage; null if not tried.</summary>
+        public float? BiosRpmHeld;
+        public readonly List<StageScan> Stages = new List<StageScan>();
+        public BetweenScan Between;
+
+        public StageScan Stage(int number) => Stages.Find(s => s.Stage == number);
+
+        public static bool Close(float a, float b) => Math.Abs(a - b) <= SameSpeed * Math.Max(a, b);
+
+        /// <summary>One verdict per entry in <see cref="Stages"/>.</summary>
+        public List<Verdict> Verdicts()
+        {
+            var verdicts = new List<Verdict>();
+            StageScan last = null;
+            foreach (var s in Stages)
+            {
+                Verdict v = Judge(s, last);
+                if (v == Verdict.Level)
+                    last = s;
+                verdicts.Add(v);
+            }
+            return verdicts;
+        }
+
+        private static Verdict Judge(StageScan s, StageScan last)
+        {
+            if (s.Stage == 0)
+                return Verdict.Off;
+            if (!s.Measured.HasValue)
+                return Verdict.NotMeasured;
+            float rpm = s.Measured.Value;
+            if (rpm < SpinningRpm)
+                return Verdict.NoSpin;
+            if (last != null && Close(rpm, last.Measured.Value))
+                return Verdict.SameAsLower;
+            if (last != null && rpm < last.Measured.Value)
+                return Verdict.HandsBack;
+            return s.Stage <= FanHardware.AssumedTopStage || IsListedSpeed(s, last) ? Verdict.Level : Verdict.HandsBack;
+        }
+
+        /// <summary>
+        /// From stage 3 up the number can mean "back to the BIOS", so the fan has to reach the listed speed, corrected
+        /// by how far off the list was for the level below.
+        /// </summary>
+        private static bool IsListedSpeed(StageScan s, StageScan last)
+        {
+            if (!(s.Listed > 0))
+                return false;
+            float expected = s.Listed.Value * (last?.Listed > 0 ? last.Measured.Value / last.Listed.Value : 1);
+            return Math.Abs(s.Measured.Value - expected) <= ListedTolerance * expected;
+        }
+    }
+
+    /// <summary>The result of scanning one laptop.</summary>
+    internal sealed class ScanResult
+    {
+        public string Model = "";
+        public string Bios = "";
+        public string Plugin = "";
+        public string Date = "";
+        public string Switch = "";
+        public bool SwitchAccepted;
+        /// <summary>Seconds of BIOS control needed to let go of a stage when holding a speed; null if nothing was held.</summary>
+        public int? HoldSeconds;
+        public readonly List<FanScan> Fans = new List<FanScan>();
+        public readonly List<TracePoint> Trace = new List<TracePoint>();
+    }
+
+    internal sealed class TracePoint
+    {
+        public int Second;
+        /// <summary>Set on the first point of each step.</summary>
+        public string Step;
+        public int?[] Rpm;
+    }
+}

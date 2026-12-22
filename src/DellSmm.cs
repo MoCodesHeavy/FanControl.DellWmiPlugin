@@ -8,7 +8,7 @@ namespace FanControl.DellWmiPlugin
     /// (root\dcim\sysman\diagnostics). This is the same backend the Linux
     /// dell-smm-hwmon driver uses on machines without the legacy I/O-port SMM handler.
     /// </summary>
-    internal sealed class DellSmm : IDisposable
+    internal sealed class DellSmm : ISmm
     {
         public const uint GetFanState   = 0x00a3;
         public const uint SetFanState   = 0x01a3;
@@ -18,11 +18,6 @@ namespace FanControl.DellWmiPlugin
         public const uint GetTempType   = 0x11a3;
         public const uint GetSignature1 = 0xfea3;
         public const uint GetSignature2 = 0xffa3;
-
-        // Manual/automatic fan control pair confirmed on the Latitude 5540
-        // (also used by the Linux driver for the Latitude 7320/7530).
-        public const uint DisableAutoFan = 0x30a3;
-        public const uint EnableAutoFan  = 0x31a3;
 
         private const string Namespace = @"root\dcim\sysman\diagnostics";
         private const string ClassName = "LegacyDiags";
@@ -81,12 +76,6 @@ namespace FanControl.DellWmiPlugin
             if (eaxOut == eax || (eaxOut & 0xFFFF) == 0xFFFF)
                 return false;
             return true;
-        }
-
-        public bool TryCall(uint eax, uint ebx, out uint eaxOut)
-        {
-            uint edx;
-            return TryCall(eax, ebx, out eaxOut, out edx);
         }
 
         public bool VerifySignature()

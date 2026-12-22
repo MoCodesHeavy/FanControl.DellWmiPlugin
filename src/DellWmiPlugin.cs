@@ -1,3 +1,4 @@
+#if false
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -378,3 +379,5 @@ namespace FanControl.DellWmiPlugin
         public void Reset() => _plugin.ReleaseControl(_fan);
     }
 }
+
+#endif
