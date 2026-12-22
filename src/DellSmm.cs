@@ -78,17 +78,6 @@ namespace FanControl.DellWmiPlugin
             return true;
         }
 
-        public bool VerifySignature()
-        {
-            foreach (var cmd in new[] { GetSignature1, GetSignature2 })
-            {
-                uint eax, edx;
-                if (TryCall(cmd, 0, out eax, out edx) && eax == 0x44494147u && edx == 0x44454C4Cu) // "DIAG" / "DELL"
-                    return true;
-            }
-            return false;
-        }
-
         private static uint ReadReg(object value)
         {
             var bytes = value as byte[];

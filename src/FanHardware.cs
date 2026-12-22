@@ -32,11 +32,12 @@ namespace FanControl.DellWmiPlugin
         private const int MaxFans = 4;
         private const int MaxTemps = 10;
         private const int MaxStage = 6;
+        private const int MaxGives = 9;
 
         private static readonly string[] TempLabels = { "CPU", "GPU", "SODIMM", "Other", "Ambient", "Other" };
 
         private readonly ISmm _smm;
-        private bool _touched;
+        private int _givesLeft; // how often to try giving the fans back; 0 if there is nothing to give back
 
         public readonly BiosSwitch Switch;
         public readonly List<FanChannel> Fans = new List<FanChannel>();
@@ -71,36 +72,38 @@ namespace FanControl.DellWmiPlugin
         public bool TakeFromBios()
         {
             uint v;
-            _touched = true;
+            _givesLeft = MaxGives;
             return Call(Switch.Off, 0, out v);
         }
 
-        /// <summary>Gives all fans back to the BIOS. Does nothing if we never took them. Never throws.</summary>
+        /// <summary>
+        /// Gives all fans back to the BIOS. Does nothing if we never took them. Never throws. If it fails, calling
+        /// again continues, until the BIOS has refused so often that it evidently doesn't know the command.
+        /// </summary>
         public void GiveToBios()
         {
-            for (int tries = 0; _touched && tries < 3; tries++)
+            for (int tries = 0; _givesLeft > 0 && tries < 3; tries++)
             {
                 try
                 {
                     uint v;
-                    if (Call(Switch.On, 0, out v))
-                        _touched = false;
+                    _givesLeft = Call(Switch.On, 0, out v) ? 0 : _givesLeft - 1;
                 }
-                catch (Exception) { /* this runs on the way out; a failed call is simply tried again */ }
+                catch (Exception) { /* WMI trouble rather than a refusal, so it doesn't count */ }
             }
         }
 
         /// <summary>Gives the fans back even though this instance never took them, to clean up after a crash.</summary>
         public void RecoverFromCrash()
         {
-            _touched = true;
+            _givesLeft = MaxGives;
             GiveToBios();
         }
 
         public bool SetStage(FanChannel fan, int stage)
         {
             uint v;
-            _touched = true;
+            _givesLeft = MaxGives;
             return Call(DellSmm.SetFanState, (uint)fan.Index | ((uint)stage << 8), out v);
         }
 

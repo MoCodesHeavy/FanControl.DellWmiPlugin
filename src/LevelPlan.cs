@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 
 namespace FanControl.DellWmiPlugin
@@ -18,6 +19,8 @@ namespace FanControl.DellWmiPlugin
         public int HighStage;
         public float LowRpm;
         public float HighRpm;
+        public float Aim;
+        public int BiosSeconds;
     }
 
     /// <summary>The speeds of one fan, slowest first, and which curve percentage gives which.</summary>
@@ -46,6 +49,22 @@ namespace FanControl.DellWmiPlugin
         /// <summary>The next faster level that is a real stage.</summary>
         public FanLevel StageAbove(FanLevel level) => Levels.FirstOrDefault(l => !l.Held && l.Rpm > level.Rpm) ?? Top;
 
+        /// <summary>Which percentages give which level: from, to, level.</summary>
+        public IEnumerable<(float From, float To, FanLevel Level)> Ranges() =>
+            Levels.Select((l, i) => (i == 0 ? 0 : Limits[i - 1], i < Limits.Count ? Limits[i] : 100, l));
+
+        /// <summary>For example "off below 19%, 2500 RPM to 56%, 4900 RPM to 87%, 6600 RPM above".</summary>
+        public string Describe()
+        {
+            var parts = Ranges().Select(r =>
+            {
+                string speed = r.Level.Rpm < 1 ? "off" : (r.Level.Held ? "about " : "") + (Math.Round(r.Level.Rpm / 50) * 50).ToString("0", CultureInfo.InvariantCulture) + " RPM";
+                string to = Math.Round(r.To).ToString("0", CultureInfo.InvariantCulture) + "%";
+                return r.To >= 100 ? speed + " above" : r.From <= 0 ? speed + " below " + to : speed + " to " + to;
+            });
+            return string.Join(", ", parts);
+        }
+
         public float? PercentOf(float? rpm) => Top.Rpm > 0 && rpm.HasValue ? Math.Min(100, 100 * rpm.Value / Top.Rpm) : (float?)null;
 
         /// <summary>What v1.0 did on every laptop: stages 0 to 2 at their listed speeds, or in equal thirds.</summary>
@@ -67,8 +86,8 @@ namespace FanControl.DellWmiPlugin
                 return null;
 
             levels.Insert(0, new FanLevel { Stage = 0, ReadsAs = 0, Rpm = 0 });
-            var between = scan.Between;
-            if (between != null && between.Verdict(scan) == Verdict.Level)
+            var between = scan.Holds.Find(h => h.Judge(scan) == Verdict.Level);
+            if (between != null)
             {
                 levels.Add(new FanLevel
                 {
@@ -78,6 +97,8 @@ namespace FanControl.DellWmiPlugin
                     Rpm = between.Held.Value,
                     LowRpm = scan.Stage(between.Low).Measured.Value,
                     HighRpm = scan.Stage(between.High).Measured.Value,
+                    Aim = between.Aimed,
+                    BiosSeconds = between.BiosSeconds,
                 });
             }
             return new LevelPlan(levels.OrderBy(l => l.Rpm).ToList());

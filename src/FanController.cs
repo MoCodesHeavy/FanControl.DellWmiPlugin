@@ -12,6 +12,7 @@ namespace FanControl.DellWmiPlugin
         private const double DriftSeconds = 20;     // reported stages lag behind for several seconds
         private const double HeldDriftSeconds = 10;
         private const int MaxHoldFailures = 3;
+        private const double GoodHoldSeconds = 600; // one that lasted this long proves that holding works
 
         private sealed class Channel
         {
@@ -21,10 +22,10 @@ namespace FanControl.DellWmiPlugin
             public FanLevel Applied;
             public double? DriftingSince;
             public int HoldFailures;
+            public double? HeldSince;
         }
 
         private readonly FanHardware _hw;
-        private readonly int _holdSeconds;
         private readonly Action<string> _log;
         private readonly List<Channel> _channels;
         private bool _inControl;
@@ -37,7 +38,6 @@ namespace FanControl.DellWmiPlugin
         {
             _hw = hw;
             _log = log;
-            _holdSeconds = scan?.HoldSeconds ?? 0;
             _channels = hw.Fans.Select(f => new Channel
             {
                 Fan = f,
@@ -55,7 +55,9 @@ namespace FanControl.DellWmiPlugin
         public float? RequestedFor(FanChannel fan) => For(fan).Requested;
         private Channel For(FanChannel fan) => _channels.Find(c => c.Fan == fan);
 
-        /// <summary>Asks for a percentage, or with null gives this fan up. Takes effect at the next <see cref="Tick"/>.</summary>
+        public bool Knows(FanChannel fan) => For(fan) != null;
+
+        /// <summary>Asks for a percentage, or with null gives this fan up. Takes effect at the next <see cref="Tick"/> or <see cref="Apply"/>.</summary>
         public void Request(FanChannel fan, float? percent) => For(fan).Requested = percent;
 
         /// <summary>Gives all fans back to the BIOS, but remembers the requests.</summary>
@@ -68,14 +70,18 @@ namespace FanControl.DellWmiPlugin
                 c.Applied = null;
         }
 
-        /// <summary>Call after every <see cref="FanHardware.Poll"/>, and after a request to apply it at once.</summary>
-        public void Tick(double now)
+        /// <summary>Call after every <see cref="FanHardware.Poll"/>.</summary>
+        public void Tick(double now) => Update(now, true);
+
+        /// <summary>Applies new requests at once, without waiting for the next <see cref="Tick"/>.</summary>
+        public void Apply(double now) => Update(now, false);
+
+        private void Update(double now, bool freshReadings)
         {
             _now = now;
             if (_channels.All(c => c.Requested == null))
             {
-                if (_inControl)
-                    Release();
+                Release();
                 return;
             }
 
@@ -90,16 +96,24 @@ namespace FanControl.DellWmiPlugin
 
             if (_hold != null && _channels.All(c => wanted[c] == c.Applied))
             {
-                ContinueHold();
+                if (freshReadings) // it judges speeds by consecutive readings
+                    ContinueHold();
                 return;
             }
             var changed = _channels.Where(c => wanted[c] != c.Applied).ToList();
             if (_inControl && changed.Count == 0)
                 return;
-            _hold = null;
+            if (_hold != null)
+            {
+                // Cut off halfway: the BIOS may have control at this moment, and the other fans may be mid-swing.
+                _hold = null;
+                _inControl = false;
+            }
 
             if (!_inControl)
             {
+                foreach (var c in _channels)
+                    c.Applied = null; // so that a call failing below is made up for at the next update
                 if (!_hw.TakeFromBios())
                     _log("The BIOS rejected the command that hands over fan control.");
                 _inControl = true;
@@ -138,7 +152,7 @@ namespace FanControl.DellWmiPlugin
                 var level = c.Applied;
                 bool off = level.Held
                     ? _hold == null && !(c.Fan.Rpm.HasValue && BetweenScan.InGap(c.Fan.Rpm.Value, level.LowRpm, level.HighRpm))
-                    : c.Fan.State.HasValue && c.Fan.State != level.ReadsAs;
+                    : c.Fan.State.HasValue && c.Fan.State != level.ReadsAs && c.Fan.State != level.Stage;
                 c.DriftingSince = off ? c.DriftingSince ?? _now : (double?)null;
                 if (!off || _now - c.DriftingSince.Value < (level.Held ? HeldDriftSeconds : DriftSeconds))
                     continue;
@@ -160,7 +174,8 @@ namespace FanControl.DellWmiPlugin
 
         private void HoldFailed(Channel c)
         {
-            c.HoldFailures++;
+            c.HoldFailures = _now - c.HeldSince >= GoodHoldSeconds ? 1 : c.HoldFailures + 1;
+            c.HeldSince = null;
             _log("Fan " + (c.Fan.Index + 1) + " did not keep the speed between its stages (" + c.HoldFailures + " of " + MaxHoldFailures + ").");
         }
 
@@ -174,10 +189,10 @@ namespace FanControl.DellWmiPlugin
                 HighStage = c.Applied.HighStage,
                 LowRpm = c.Applied.LowRpm,
                 HighRpm = c.Applied.HighRpm,
-                Aim = (c.Applied.LowRpm + c.Applied.HighRpm) / 2,
+                Aim = c.Applied.Aim,
             }).ToList();
             var others = _channels.Where(c => c.Applied != null && !c.Applied.Held).ToDictionary(c => c.Fan, c => c.Applied.Stage);
-            _hold = SpeedHold.Run(_hw, _holdTargets, others, _holdSeconds, () => _now).GetEnumerator();
+            _hold = SpeedHold.Run(_hw, _holdTargets, others, held.Max(c => c.Applied.BiosSeconds), () => _now).GetEnumerator();
             ContinueHold();
         }
 
@@ -190,7 +205,10 @@ namespace FanControl.DellWmiPlugin
             {
                 var c = For(t.Fan);
                 if (t.Held.HasValue && BetweenScan.InGap(t.Held.Value, c.Applied.LowRpm, c.Applied.HighRpm))
+                {
+                    c.HeldSince = _now;
                     continue;
+                }
                 HoldFailed(c);
                 c.Applied = null; // chosen again at the next update
             }

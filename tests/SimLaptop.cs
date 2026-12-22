@@ -11,6 +11,8 @@ namespace FanControl.DellWmiPlugin.Tests
         LastStage,
         /// <summary>The fan keeps the speed it has.</summary>
         KeepSpeed,
+        /// <summary>Like KeepSpeed, but only once the BIOS has had control for a moment; until then like LastStage.</summary>
+        KeepSpeedAfterAMoment,
         /// <summary>The BIOS carries on until a stage is set.</summary>
         BiosCarriesOn,
     }
@@ -42,7 +44,10 @@ namespace FanControl.DellWmiPlugin.Tests
         public Func<double, double> BiosTarget = t => 3200;
         public Action<uint, uint> BeforeCall;
 
+        public Func<int, int> ReportedStage = s => s;
+
         public double Time;
+        private double _given = double.NegativeInfinity;
         public bool BiosInControl = true;
         public readonly List<string> Writes = new List<string>();
         private readonly Fan[] _fans;
@@ -87,17 +92,25 @@ namespace FanControl.DellWmiPlugin.Tests
                 if (eax == Switch.Off)
                 {
                     BiosInControl = false;
+                    bool keep = OnTake == OnTake.KeepSpeed || (OnTake == OnTake.KeepSpeedAfterAMoment && Time - _given > 0.5);
                     foreach (var f in _fans)
                     {
                         f.Bios = OnTake == OnTake.BiosCarriesOn;
-                        f.Manual = OnTake == OnTake.KeepSpeed ? f.Rpm : RealRpm(f.Stage);
+                        f.Manual = keep ? f.Rpm : RealRpm(f.Stage);
                     }
                 }
                 else
                 {
                     BiosInControl = true;
+                    _given = Time;
                 }
                 eaxOut = 0;
+                return true;
+            }
+            if (eax == DellSmm.GetSignature1)
+            {
+                eaxOut = 0x44494147;
+                edxOut = 0x44454C4C;
                 return true;
             }
             if (eax == DellSmm.GetTemp || eax == DellSmm.GetTempType)
@@ -123,7 +136,7 @@ namespace FanControl.DellWmiPlugin.Tests
                     eaxOut = (uint)((fan.Rpm + jitter) / Units);
                     return true;
                 case DellSmm.GetFanState:
-                    eaxOut = BiosInControl || fan.Bios ? (fan.Rpm > 0 ? 1u : 0u) : (uint)fan.Stage;
+                    eaxOut = BiosInControl || fan.Bios ? (fan.Rpm > 0 ? 1u : 0u) : (uint)ReportedStage(fan.Stage);
                     return true;
                 case DellSmm.SetFanState:
                     Writes.Add("fan" + n + "=" + stage);

@@ -15,24 +15,28 @@ namespace FanControl.DellWmiPlugin
         public int? State;
     }
 
-    /// <summary>The attempt to hold a speed between two stages.</summary>
+    /// <summary>One try at holding a speed between two stages.</summary>
     internal sealed class BetweenScan
     {
+        /// <summary>How long the BIOS had control to let go of the stage.</summary>
+        public int BiosSeconds;
         public int Low;
         public int High;
         public float Aimed;
         public float? Held;
 
-        public Verdict Verdict(FanScan fan)
+        public Verdict Judge(FanScan fan)
         {
             if (!Held.HasValue)
-                return DellWmiPlugin.Verdict.NotMeasured;
+                return Verdict.NotMeasured;
             float low = fan.Stage(Low)?.Measured ?? 0, high = fan.Stage(High)?.Measured ?? 0;
             if (!InGap(Held.Value, low, high))
-                return DellWmiPlugin.Verdict.SameAsLower;
-            // Landing on the BIOS's own speed instead of the one we aimed for means the BIOS is still steering.
+                return Verdict.SameAsLower;
+            // Landing on the BIOS's own speed instead of the one we aimed for normally means the BIOS is still steering.
+            // But if an earlier try fell back to a stage, taking control does stop the BIOS, and it is this speed that stays.
             bool biosSpeed = fan.BiosRpm.HasValue && FanScan.Close(Held.Value, fan.BiosRpm.Value) && !FanScan.Close(Held.Value, Aimed);
-            return biosSpeed ? DellWmiPlugin.Verdict.HandsBack : DellWmiPlugin.Verdict.Level;
+            bool takingStopsBios = fan.Holds.Exists(h => h.BiosSeconds < BiosSeconds && h.Held.HasValue && !InGap(h.Held.Value, low, high));
+            return biosSpeed && !takingStopsBios ? Verdict.HandsBack : Verdict.Level;
         }
 
         /// <summary>Clearly between two speeds: at least 15% of the gap away from both.</summary>
@@ -52,7 +56,8 @@ namespace FanControl.DellWmiPlugin
         /// <summary>Speed after taking control from the BIOS without choosing a stage; null if not tried.</summary>
         public float? BiosRpmHeld;
         public readonly List<StageScan> Stages = new List<StageScan>();
-        public BetweenScan Between;
+        /// <summary>Tries at holding a speed between two stages, in order. The scan stops at the first that works.</summary>
+        public readonly List<BetweenScan> Holds = new List<BetweenScan>();
 
         public StageScan Stage(int number) => Stages.Find(s => s.Stage == number);
 
@@ -111,8 +116,6 @@ namespace FanControl.DellWmiPlugin
         public string Date = "";
         public string Switch = "";
         public bool SwitchAccepted;
-        /// <summary>Seconds of BIOS control needed to let go of a stage when holding a speed; null if nothing was held.</summary>
-        public int? HoldSeconds;
         public readonly List<FanScan> Fans = new List<FanScan>();
         public readonly List<TracePoint> Trace = new List<TracePoint>();
     }

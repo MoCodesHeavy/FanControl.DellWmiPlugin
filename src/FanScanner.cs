@@ -23,6 +23,7 @@ namespace FanControl.DellWmiPlugin
         private const float MinGapRatio = 1.3f;
 
         private readonly FanHardware _hw;
+        private readonly Action _letGo;
         private readonly Action<string> _checkpoint;
         private readonly Action<string> _log;
 
@@ -35,15 +36,16 @@ namespace FanControl.DellWmiPlugin
         private double _notBefore;
         private int _attempts;
         private int _missedCpu;
-        private string _step;
 
         public ScanState State { get; private set; }
         public ScanResult Result { get; private set; }
 
+        /// <param name="letGo">Called right before a scan starts; whoever drives the fans gives them back to the BIOS here.</param>
         /// <param name="checkpoint">Called with the name of each step before it is taken, and with null once BIOS control is back.</param>
-        public FanScanner(FanHardware hw, Action<string> checkpoint, Action<string> log)
+        public FanScanner(FanHardware hw, Action letGo, Action<string> checkpoint, Action<string> log)
         {
             _hw = hw;
+            _letGo = letGo;
             _checkpoint = checkpoint;
             _log = log;
         }
@@ -67,13 +69,13 @@ namespace FanControl.DellWmiPlugin
             if (State != ScanState.Running)
                 return;
             _hw.GiveToBios();
-            _checkpoint(null);
             _steps = null;
             Result = null;
             _coolSince = null;
             _notBefore = _now + RetrySeconds;
             State = _attempts < MaxAttempts ? ScanState.Waiting : ScanState.GaveUp;
             _log("Fan scan stopped: " + reason + (State == ScanState.Waiting ? " It will be tried again later." : " It will be tried again at the next start."));
+            _checkpoint(null);
         }
 
         private bool ReadyToStart()
@@ -90,6 +92,7 @@ namespace FanControl.DellWmiPlugin
 
         private void Start()
         {
+            _letGo();
             _attempts++;
             _started = _now;
             _missedCpu = 0;
@@ -199,12 +202,9 @@ namespace FanControl.DellWmiPlugin
                     yield return step;
 
                 foreach (var t in targets)
-                    scanOf(t.Fan).Between = new BetweenScan { Low = t.LowStage, High = t.HighStage, Aimed = t.Aim, Held = t.Held };
-                if (targets.Any(t => scanOf(t.Fan).Between.Verdict(scanOf(t.Fan)) == Verdict.Level))
-                {
-                    Result.HoldSeconds = biosSeconds;
+                    scanOf(t.Fan).Holds.Add(new BetweenScan { BiosSeconds = biosSeconds, Low = t.LowStage, High = t.HighStage, Aimed = t.Aim, Held = t.Held });
+                if (targets.Any(t => LevelPlan.From(scanOf(t.Fan)).Levels.Any(l => l.Held)))
                     yield break;
-                }
             }
         }
 

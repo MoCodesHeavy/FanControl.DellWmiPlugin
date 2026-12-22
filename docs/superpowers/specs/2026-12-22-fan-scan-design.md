@@ -35,13 +35,16 @@ It is a state machine advanced by FanControl's own once-a-second update, so ther
    before it. Without a list, only stages 1 and 2 are run, which v1.0 already used.
 5. **Hold a speed in the widest gap** between two real levels (at least 800 RPM and 1.3x apart): drive the fan
    towards the middle with a real stage, then switch BIOS control on and off again so no stage is commanded.
+   If that fails, try once more with the BIOS in control for a second in between. A fan that lands on the BIOS's own
+   speed instead of the one aimed for does not count, because the BIOS may still be steering. The exception: if the
+   first try fell back to a stage, taking control does stop the BIOS, so the speed that stays is really held.
 6. **Hand back** to the BIOS, save, plan, report.
 
 ### Verdicts
 
 | Verdict | Rule |
 |---|---|
-| level | clearly faster (8%) than the last level; from stage 3 up, also within 25% of the listed RPM |
+| level | clearly faster (8%) than the last level; from stage 3 up, also within 12% of the listed RPM, after correcting for how far off the list was one level below |
 | same as lower stage | within 8% of the last level |
 | hands back to BIOS | anything else |
 | no spin | below 200 RPM |
@@ -62,7 +65,8 @@ apply without a new scan.
 - Levels are sorted by measured RPM. A curve percentage picks the nearest level as a share of the top level.
 - The BIOS switch covers all fans at once, so a fan without a control follows the fastest controlled one.
 - A held level is watched by RPM. If it drifts out of its gap for 10 s it is caught again. After three failures
-  the next faster stage is used until FanControl restarts.
+  the next faster stage is used until FanControl restarts. A hold that lasted ten minutes clears earlier failures.
+- If the BIOS can't be given its fans back because a call fails, the plugin keeps trying at every update.
 - Emergency: at 95 °C every fan goes to its top level until the CPU is back to 90 °C.
 
 ## Approaches considered

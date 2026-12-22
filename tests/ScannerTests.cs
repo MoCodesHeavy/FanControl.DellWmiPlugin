@@ -18,7 +18,7 @@ namespace FanControl.DellWmiPlugin.Tests
         {
             Sim = sim;
             Hw = new FanHardware(sim, sim.Switch);
-            Scanner = new FanScanner(Hw, Checkpoints.Add, Log.Add);
+            Scanner = new FanScanner(Hw, () => { }, Checkpoints.Add, Log.Add);
         }
 
         public ScanState Tick(double seconds = 1)
@@ -66,6 +66,7 @@ namespace FanControl.DellWmiPlugin.Tests
             yield return Row("Stage 3 hands back, BIOS fan fast", "0 2500 4900", new SimLaptop { HandBackStage = 3, BiosTarget = t => 5700 });
             yield return Row("BIOS keeps any speed it is taken at", "0 2500 held 4900 6600", new SimLaptop { OnTake = OnTake.KeepSpeed });
             yield return Row("BIOS keeps speeds, one small fan", "0 2400 held 4000", new SimLaptop(1) { Listed = threeStages, OnTake = OnTake.KeepSpeed });
+            yield return Row("BIOS keeps a speed only after it had control", "0 2500 held 4900 6600", new SimLaptop { OnTake = OnTake.KeepSpeedAfterAMoment });
             yield return Row("BIOS keeps steering until a stage is set", "0 2500 4900 6600", new SimLaptop { OnTake = OnTake.BiosCarriesOn });
             yield return Row("BIOS ignores the stages", "none", new SimLaptop { IgnoresStages = true });
             yield return Row("BIOS lists no speeds", "0 2500 4900", new SimLaptop { ListsNothing = true });

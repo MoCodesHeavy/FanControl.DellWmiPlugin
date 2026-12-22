@@ -50,7 +50,7 @@ namespace FanControl.DellWmiPlugin.Tests
         public void Held_speed_becomes_a_level_between_its_neighbours()
         {
             var scan = Scan(new[] { 0, 2500, 4900 }, 2500, 4900);
-            scan.Between = new BetweenScan { Low = 1, High = 2, Aimed = 3700, Held = 3650 };
+            scan.Holds.Add(new BetweenScan { Low = 1, High = 2, Aimed = 3700, Held = 3650 });
             Assert.Equal("0 2500 ~3650 4900", Levels(LevelPlan.From(scan)));
         }
 
@@ -61,7 +61,7 @@ namespace FanControl.DellWmiPlugin.Tests
         public void Speed_that_was_not_held_is_not_offered(float? held)
         {
             var scan = Scan(new[] { 0, 2500, 4900 }, 2500, 4900);
-            scan.Between = new BetweenScan { Low = 1, High = 2, Aimed = 3700, Held = held };
+            scan.Holds.Add(new BetweenScan { Low = 1, High = 2, Aimed = 3700, Held = held });
             Assert.Equal("0 2500 4900", Levels(LevelPlan.From(scan)));
         }
 
@@ -70,9 +70,14 @@ namespace FanControl.DellWmiPlugin.Tests
         {
             var scan = Scan(new[] { 0, 2500, 4900 }, 2500, 4900);
             scan.BiosRpm = 3230;
-            scan.Between = new BetweenScan { Low = 1, High = 2, Aimed = 3700, Held = 3215 };
-            Assert.Equal(Verdict.HandsBack, scan.Between.Verdict(scan));
+            scan.Holds.Add(new BetweenScan { Low = 1, High = 2, Aimed = 3700, Held = 3215 });
+            Assert.Equal(Verdict.HandsBack, scan.Holds[0].Judge(scan));
             Assert.Equal("0 2500 4900", Levels(LevelPlan.From(scan)));
+
+            // ...unless an earlier try showed that taking control does stop the BIOS.
+            scan.Holds.Insert(0, new BetweenScan { Low = 1, High = 2, Aimed = 3700, Held = 2510 });
+            scan.Holds[1].BiosSeconds = 1;
+            Assert.Equal(Verdict.Level, scan.Holds[1].Judge(scan));
         }
 
         [Fact]

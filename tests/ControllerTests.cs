@@ -189,6 +189,88 @@ namespace FanControl.DellWmiPlugin.Tests
         }
 
         [Fact]
+        public void Request_changed_at_any_moment_of_a_hold_takes_effect()
+        {
+            for (int moment = 0; moment < 30; moment++)
+            {
+                var rig = new Rig(new SimLaptop { OnTake = OnTake.KeepSpeedAfterAMoment }).Ask(54).Run(moment);
+                rig.Ask(38, 0).Run(12); // well before a drift would be noticed
+                Assert.False(rig.Sim.BiosInControl, "at " + moment);
+                Assert.True(Math.Abs(rig.Sim.Rpm(0) - 2500) < 1, "at " + moment + ": " + rig.Sim.Rpm(0));
+                rig.Run(40);
+                Assert.InRange(rig.Sim.Rpm(1), 2900, 4500);
+                Assert.Empty(rig.Log);
+            }
+        }
+
+        [Fact]
+        public void Hold_lost_once_in_a_while_is_not_given_up()
+        {
+            var rig = new Rig(new SimLaptop { OnTake = OnTake.KeepSpeed }).Ask(54).Run(60);
+            for (int night = 0; night < 6; night++)
+            {
+                rig.Sim.Knock(0, 5000);
+                rig.Sim.Knock(1, 5000);
+                rig.Run(1200);
+                Assert.InRange(rig.Sim.Rpm(0), 2900, 4500);
+            }
+        }
+
+        [Fact]
+        public void Stage_reported_late_during_the_scan_does_not_cause_endless_retakes()
+        {
+            var sim = new SimLaptop { ReportedStage = s => s - 1 };
+            var rig = new Rig(sim);
+            sim.ReportedStage = s => s;
+            rig.Ask(74).Run(300);
+            Assert.Equal(new[] { "take", "fan0=2", "fan1=2" }, sim.Writes);
+        }
+
+        [Fact]
+        public void Failed_hand_back_is_tried_again_later()
+        {
+            var rig = new Rig(new SimLaptop()).Ask(74).Run(30);
+            bool broken = true;
+            rig.Sim.BeforeCall = (eax, ebx) =>
+            {
+                if (broken && eax == rig.Sim.Switch.On)
+                    throw new InvalidOperationException("WMI went away");
+            };
+            rig.Ask(null).Run(5);
+            Assert.False(rig.Sim.BiosInControl);
+            broken = false;
+            rig.Run(2);
+            Assert.True(rig.Sim.BiosInControl);
+        }
+
+        [Fact]
+        public void Refused_hand_back_is_not_repeated_forever()
+        {
+            var rig = new Rig(new SimLaptop { RejectsSwitch = true }, scan: false).Ask(74).Run(5).Ask(null).Run(300);
+            Assert.InRange(rig.Sim.Writes.Count(w => w == "give"), 1, 30);
+        }
+
+        [Fact]
+        public void Failed_call_while_taking_control_again_is_repaired_at_the_next_update()
+        {
+            var rig = new Rig(new SimLaptop { OnTake = OnTake.KeepSpeed }).Ask(76).Run(30);
+            rig.Sim.BiosInControl = true; // woke from sleep
+            bool failed = false;
+            rig.Sim.BeforeCall = (eax, ebx) =>
+            {
+                if (!failed && eax == DellSmm.SetFanState)
+                {
+                    failed = true;
+                    throw new InvalidOperationException("WMI went away");
+                }
+            };
+            try { rig.Run(60); } catch (InvalidOperationException) { }
+            Assert.True(failed);
+            rig.Run(8);
+            Assert.Equal(4900, rig.Sim.Rpm(0), 1.0);
+        }
+
+        [Fact]
         public void Releasing_every_control_gives_the_fans_back()
         {
             var rig = new Rig(new SimLaptop()).Ask(74).Run(10).Ask(null, 0).Run(3);

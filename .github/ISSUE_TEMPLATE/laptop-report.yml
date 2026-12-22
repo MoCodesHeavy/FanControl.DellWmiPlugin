@@ -1,0 +1,31 @@
+name: Fan report
+description: Share what the plugin measured on your laptop, whether it worked or not.
+title: "Fan report: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If you came here from the "Open a GitHub issue" button in the report, the report below is already filled in.
+  - type: textarea
+    id: report
+    attributes:
+      label: Report
+      description: The contents of `DellWmi.scan.txt`, which is in the same folder as the plugin's DLL.
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: works
+    attributes:
+      label: Do the fans do what the report says?
+      options:
+        - "Yes"
+        - "No"
+        - "I haven't checked"
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else?
+      description: For example, what you heard during the scan, or what is wrong. If the scan was cut off, please give the step named in the message.
