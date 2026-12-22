@@ -85,8 +85,11 @@ namespace FanControl.DellWmiPlugin
         /// <summary>True if, as far as we can know, the BIOS is in control of its fans.</summary>
         public bool WithBios => _grip == Grip.None;
 
-        /// <summary>A command that fails or is refused may still have done something.</summary>
-        private void BeUnsure()
+        /// <summary>
+        /// Makes the next <see cref="GiveToBios"/> really send the command. Needed when an earlier FanControl may have
+        /// left the fans under manual control, or after a command that failed but may still have done something.
+        /// </summary>
+        public void BeUnsure()
         {
             if (_grip == Grip.None)
                 _grip = Grip.Unsure;

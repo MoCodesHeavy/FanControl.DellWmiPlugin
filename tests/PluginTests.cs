@@ -178,7 +178,7 @@ namespace FanControl.DellWmiPlugin.Tests
         {
             Start(folder: Path.Combine(_folder, "missing"));
             Run(300);
-            Assert.Empty(_sim.Writes);
+            Assert.DoesNotContain(_sim.Writes, w => w != "give"); // giving the fans back is always fine
             _host.ControlSensors[0].Set(100); // still usable
             Run(20);
             Assert.Equal(4900, _sim.Rpm(0), 1.0);
@@ -230,6 +230,19 @@ namespace FanControl.DellWmiPlugin.Tests
         {
             foreach (var c in _host.ControlSensors)
                 c.Set(percent);
+        }
+
+        [Fact]
+        public void Scan_is_not_fooled_by_fans_that_a_killed_fancontrol_left_behind()
+        {
+            SkipScan();
+            Start();
+            SetAll(40);
+            Run(10); // 2500 RPM, and FanControl is killed here
+            File.Delete(Path.Combine(_folder, "DellWmi.scan.interrupted"));
+            Start();
+            RunUntilScanned();
+            Assert.Contains("  bios control: 32", File.ReadAllText(Path.Combine(_folder, "DellWmi.scan.txt")));
         }
 
         [Fact]

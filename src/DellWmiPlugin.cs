@@ -167,7 +167,15 @@ namespace FanControl.DellWmiPlugin
             if (scan == null && (step != null || _store.WasInterrupted))
                 Log("No fan scan, because an earlier one was cut off. Delete " + _store.InterruptedFile + " to allow it.");
             else if (scan == null)
-                _scanner = new FanScanner(_hw, () => _control.Release(), Mark, Log);
+                _scanner = new FanScanner(_hw, LetGoForScan, Mark, Log);
+        }
+
+        /// <summary>A FanControl that was killed earlier may have left the fans at a stage, so the BIOS is told either way.</summary>
+        private bool LetGoForScan()
+        {
+            if (_hw.WithBios)
+                _hw.BeUnsure();
+            return _control.Release();
         }
 
         private void Scan()
