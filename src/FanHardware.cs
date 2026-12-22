@@ -33,11 +33,14 @@ namespace FanControl.DellWmiPlugin
         private const int MaxTemps = 10;
         private const int MaxStage = 6;
         private const int MaxGives = 9;
+        private const int FastestRpm = 20000;
 
         private static readonly string[] TempLabels = { "CPU", "GPU", "SODIMM", "Other", "Ambient", "Other" };
 
         private readonly ISmm _smm;
-        private int _givesLeft; // how often to try giving the fans back; 0 if there is nothing to give back
+        private enum Grip { None, Unsure, Full }
+        private Grip _grip;
+        private int _givesLeft; // only counts while unsure
 
         public readonly BiosSwitch Switch;
         public readonly List<FanChannel> Fans = new List<FanChannel>();
@@ -61,8 +64,8 @@ namespace FanControl.DellWmiPlugin
             {
                 uint v;
                 bool read = Call(DellSmm.GetFanSpeed, (uint)fan.Index, out v);
-                if (read && (v & 0xFFFF) > 1000)
-                    fan.Multiplier = 1; // no fan does 30,000 RPM, so this is plain RPM even if the BIOS lists no speeds
+                if (read && (v & 0xFFFF) * fan.Multiplier > FastestRpm)
+                    fan.Multiplier = 1; // no fan is that fast, so this is plain RPM even if the BIOS lists no speeds
                 fan.Rpm = read ? (v & 0xFFFF) * fan.Multiplier : (float?)null;
                 fan.State = Call(DellSmm.GetFanState, (uint)fan.Index, out v) ? (int)(v & 0xFF) : (int?)null;
             }
@@ -72,38 +75,55 @@ namespace FanControl.DellWmiPlugin
         public bool TakeFromBios()
         {
             uint v;
+            BeUnsure();
+            if (!Call(Switch.Off, 0, out v))
+                return false;
+            _grip = Grip.Full;
+            return true;
+        }
+
+        /// <summary>True if, as far as we can know, the BIOS is in control of its fans.</summary>
+        public bool WithBios => _grip == Grip.None;
+
+        /// <summary>A command that fails or is refused may still have done something.</summary>
+        private void BeUnsure()
+        {
+            if (_grip == Grip.None)
+                _grip = Grip.Unsure;
             _givesLeft = MaxGives;
-            return Call(Switch.Off, 0, out v);
         }
 
         /// <summary>
-        /// Gives all fans back to the BIOS. Does nothing if we never took them. Never throws. If it fails, calling
-        /// again continues, until the BIOS has refused so often that it evidently doesn't know the command.
+        /// Gives all fans back to the BIOS. Does nothing if we never took them. Never throws. Returns false if the
+        /// BIOS hasn't taken them; call again until it has. Only a BIOS that refused to hand them over in the first
+        /// place may refuse for good, as it evidently doesn't know these commands.
         /// </summary>
-        public void GiveToBios()
+        public bool GiveToBios()
         {
-            for (int tries = 0; _givesLeft > 0 && tries < 3; tries++)
+            for (int tries = 0; !WithBios && tries < 3; tries++)
             {
                 try
                 {
                     uint v;
-                    _givesLeft = Call(Switch.On, 0, out v) ? 0 : _givesLeft - 1;
+                    if (Call(Switch.On, 0, out v) || (_grip == Grip.Unsure && --_givesLeft == 0))
+                        _grip = Grip.None;
                 }
                 catch (Exception) { /* WMI trouble rather than a refusal, so it doesn't count */ }
             }
+            return WithBios;
         }
 
         /// <summary>Gives the fans back even though this instance never took them, to clean up after a crash.</summary>
         public void RecoverFromCrash()
         {
-            _givesLeft = MaxGives;
+            _grip = Grip.Full;
             GiveToBios();
         }
 
         public bool SetStage(FanChannel fan, int stage)
         {
             uint v;
-            _givesLeft = MaxGives;
+            BeUnsure();
             return Call(DellSmm.SetFanState, (uint)fan.Index | ((uint)stage << 8), out v);
         }
 

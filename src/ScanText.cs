@@ -57,7 +57,7 @@ namespace FanControl.DellWmiPlugin
                 {
                     if (p.Step != null)
                         line("  [" + p.Step + "]");
-                    line("  " + p.Second.ToString(Inv) + ": " + string.Join(" ", p.Rpm.Select(r => r.HasValue ? r.Value.ToString(Inv) : "?")));
+                    line("  " + p.Second.ToString(Inv) + ": " + string.Join(" ", p.Rpm.Select(r => Rpm(r))));
                 }
             }
             return sb.ToString();
@@ -175,7 +175,7 @@ namespace FanControl.DellWmiPlugin
         }
 
         private static int Int(Group g) => int.Parse(g.Value, NumberStyles.None, Inv);
-        private static string Rpm(float? rpm) => rpm.HasValue ? Math.Round(rpm.Value).ToString(Inv) : "?";
-        private static string OneLine(string s) => Regex.Replace(s ?? "", @"[\p{C}\s]+", " ").Trim();
+        private static string Rpm(float? rpm) => rpm <= MaxRpm ? Math.Round(rpm.Value).ToString(Inv) : "?";
+        public static string OneLine(string s) => Regex.Replace(s ?? "", @"[\p{C}\s]+", " ").Trim();
     }
 }

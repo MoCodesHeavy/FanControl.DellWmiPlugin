@@ -142,8 +142,8 @@ namespace FanControl.DellWmiPlugin.Tests
         public void Finished_scan_leaves_no_marker()
         {
             Store.Checkpoint("Stage 1");
-            Store.Checkpoint(null);
-            Store.Checkpoint(null);
+            Store.ClearCheckpoint();
+            Store.ClearCheckpoint();
             Assert.Null(Store.TakeInterruptedStep());
             Assert.False(Store.WasInterrupted);
         }

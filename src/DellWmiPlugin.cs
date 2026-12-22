@@ -32,6 +32,8 @@ namespace FanControl.DellWmiPlugin
         private FanScanner _scanner;
         private bool _exitHookAdded;
         private string _message;
+        private bool _marked;
+        private bool _strandedTold;
 
         public DellWmiPlugin() : this(null, null) { }
 
@@ -74,7 +76,7 @@ namespace FanControl.DellWmiPlugin
 
                     if (!_exitHookAdded)
                     {
-                        AppDomain.CurrentDomain.ProcessExit += (s, e) => Release("FanControl is closing.");
+                        AppDomain.CurrentDomain.ProcessExit += (s, e) => Close();
                         _exitHookAdded = true;
                     }
                 }
@@ -113,6 +115,8 @@ namespace FanControl.DellWmiPlugin
                         Scan();
                     if (!Scanning)
                         _control.Tick(_clock());
+                    ClearMarker();
+                    ReportStranded();
                     ShowMessage();
                 }
                 catch (Exception ex)
@@ -125,9 +129,13 @@ namespace FanControl.DellWmiPlugin
 
         public void Close()
         {
-            Release("FanControl is closing.");
+            // All under one lock, so that no update gets in between and takes the fans again.
             lock (_lock)
+            {
+                if (_hw != null)
+                    LetGo();
                 CloseSmm();
+            }
         }
 
         public void Dispose() => Close();
@@ -139,12 +147,14 @@ namespace FanControl.DellWmiPlugin
         private void PrepareScan()
         {
             _scanner = null;
+            _marked = false;
             string step = _store.TakeInterruptedStep();
             if (step != null)
             {
-                _hw.RecoverFromCrash();
-                Tell("The last fan scan was cut off during \"" + step + "\". The fans are back under BIOS control, and the plugin " +
-                    "will not scan again by itself.\n\nTo try again, delete this file and restart FanControl:\n" + _store.InterruptedFile +
+                if (step != FanScanner.Listening)
+                    _hw.RecoverFromCrash();
+                Tell("The last fan scan was cut off during \"" + step + "\". " + (_hw.WithBios ? "The fans are back under BIOS control. " : "") +
+                    "The plugin will not scan again by itself.\n\nTo try again, delete this file and restart FanControl:\n" + _store.InterruptedFile +
                     "\n\nIf the laptop froze or restarted during the scan, please report the step named above instead.");
             }
 
@@ -154,10 +164,10 @@ namespace FanControl.DellWmiPlugin
                 Log("Ignoring the saved fan scan: " + problem + ".");
             UsePlansFrom(scan);
 
-            if (scan == null && _store.WasInterrupted)
+            if (scan == null && (step != null || _store.WasInterrupted))
                 Log("No fan scan, because an earlier one was cut off. Delete " + _store.InterruptedFile + " to allow it.");
             else if (scan == null)
-                _scanner = new FanScanner(_hw, () => _control.Release(), _store.Checkpoint, Log);
+                _scanner = new FanScanner(_hw, () => _control.Release(), Mark, Log);
         }
 
         private void Scan()
@@ -211,10 +221,28 @@ namespace FanControl.DellWmiPlugin
                     _control.Request(fan, old.RequestedFor(fan));
         }
 
+        private void Mark(string step)
+        {
+            _marked = true;
+            _store.Checkpoint(step);
+        }
+
+        /// <summary>The marker outlives the scan until somebody looks after the fans again: the BIOS or a curve.</summary>
+        private void ClearMarker()
+        {
+            if (!_marked || Scanning || !(_hw.WithBios || _control.Driving))
+                return;
+            try
+            {
+                _store.ClearCheckpoint();
+                _marked = false;
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { /* locked; next time */ }
+        }
+
         private void StopScan(string reason)
         {
-            try { _scanner?.Stop(reason); }
-            catch (Exception ex) { Log("Could not clean up after the scan: " + ex.Message); }
+            _scanner?.Stop(reason);
         }
 
         // ---- control -------------------------------------------------------------
@@ -249,13 +277,24 @@ namespace FanControl.DellWmiPlugin
             }
         }
 
-        private void Release(string reason)
+        private void LetGo()
         {
-            lock (_lock)
+            StopScan("FanControl is closing.");
+            if (_control != null && !_control.Release())
             {
-                StopScan(reason);
-                _control?.Release();
+                Log("The BIOS does not take its fans back. They stay at full speed until the laptop is restarted.");
+                try { _control.FullSpeed(); }
+                catch (Exception ex) { Log("Setting full speed failed: " + ex.Message); }
             }
+            ClearMarker();
+        }
+
+        private void ReportStranded()
+        {
+            if (_control.Stranded && !_strandedTold)
+                Tell("The BIOS does not take its fans back. To be safe, they run at full speed until it does. " +
+                    "If they stay loud, restart the laptop, and please report this as an issue.");
+            _strandedTold = _control.Stranded;
         }
 
         // ---- housekeeping --------------------------------------------------------

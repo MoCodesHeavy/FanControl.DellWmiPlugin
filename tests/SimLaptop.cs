@@ -43,6 +43,8 @@ namespace FanControl.DellWmiPlugin.Tests
         public Func<double, double> Cpu = t => 50;
         public Func<double, double> BiosTarget = t => 3200;
         public Action<uint, uint> BeforeCall;
+        public Func<uint, uint, bool> Refuse = (eax, ebx) => false;
+        public int? BiosStage;                  // stage reported under BIOS control; null: 1 if the fan turns
 
         public Func<int, int> ReportedStage = s => s;
 
@@ -82,6 +84,8 @@ namespace FanControl.DellWmiPlugin.Tests
             BeforeCall?.Invoke(eax, ebx);
             edxOut = 0;
             eaxOut = 0xFFFF;
+            if (Refuse(eax, ebx))
+                return false;
             int n = (int)(ebx & 0xFF), stage = (int)(ebx >> 8 & 0xFF);
 
             if (eax == Switch.Off || eax == Switch.On)
@@ -136,7 +140,7 @@ namespace FanControl.DellWmiPlugin.Tests
                     eaxOut = (uint)((fan.Rpm + jitter) / Units);
                     return true;
                 case DellSmm.GetFanState:
-                    eaxOut = BiosInControl || fan.Bios ? (fan.Rpm > 0 ? 1u : 0u) : (uint)ReportedStage(fan.Stage);
+                    eaxOut = BiosInControl || fan.Bios ? (uint)(BiosStage ?? (fan.Rpm > 0 ? 1 : 0)) : (uint)ReportedStage(fan.Stage);
                     return true;
                 case DellSmm.SetFanState:
                     Writes.Add("fan" + n + "=" + stage);

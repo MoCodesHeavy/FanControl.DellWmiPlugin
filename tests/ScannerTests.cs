@@ -18,7 +18,7 @@ namespace FanControl.DellWmiPlugin.Tests
         {
             Sim = sim;
             Hw = new FanHardware(sim, sim.Switch);
-            Scanner = new FanScanner(Hw, () => { }, Checkpoints.Add, Log.Add);
+            Scanner = new FanScanner(Hw, () => true, Checkpoints.Add, Log.Add);
         }
 
         public ScanState Tick(double seconds = 1)
@@ -40,7 +40,6 @@ namespace FanControl.DellWmiPlugin.Tests
         {
             RunUntil(() => Scanner.State == ScanState.Finished);
             Assert.True(Sim.BiosInControl, "the BIOS must have its fans back");
-            Assert.Null(Checkpoints.Last());
             return Scanner.Result;
         }
     }
@@ -72,6 +71,7 @@ namespace FanControl.DellWmiPlugin.Tests
             yield return Row("BIOS lists no speeds", "0 2500 4900", new SimLaptop { ListsNothing = true });
             yield return Row("Old model counting in units of 30", "0 2400 4500", new SimLaptop { Listed = new[] { 0, 2400, 4500 }, Units = 30 });
             yield return Row("List is a quarter too high", "0 1900 3700 5000", new SimLaptop { Real = new[] { 0, 1900, 3700, 5000 } });
+            yield return Row("List is right except for stage 2", "0 2500 4200 6600", new SimLaptop { Real = new[] { 0, 2500, 4200, 6600 } });
             yield return Row("Stages 1 and 2 are the same", "0 2500 6600", new SimLaptop { Real = new[] { 0, 2500, 2500, 6600 } });
             yield return Row("Five stages", "0 1500 2500 3500 4500 5500", new SimLaptop { Listed = new[] { 0, 1500, 2500, 3500, 4500, 5500 } });
             yield return Row("Four fans", "0 2500 4900 6600", new SimLaptop(4));
@@ -139,6 +139,27 @@ namespace FanControl.DellWmiPlugin.Tests
             Assert.InRange(new ScanRig(new SimLaptop { OnTake = OnTake.KeepSpeed }).Finish().Fans[0].BiosRpmHeld.Value, 3100, 3300);
             Assert.InRange(new ScanRig(new SimLaptop()).Finish().Fans[0].BiosRpmHeld.Value, 2400, 2600);
             Assert.Null(new ScanRig(new SimLaptop { BiosTarget = t => 2500 }).Finish().Fans[0].BiosRpmHeld);
+        }
+
+        [Fact]
+        public void Hand_back_stage_is_not_mistaken_for_a_level_on_a_laptop_that_got_busy()
+        {
+            // The CPU warms up just as stage 3 is tried, and the BIOS answers with nearly full speed.
+            double busyFrom = double.MaxValue, busyTo = double.MaxValue;
+            var sim = new SimLaptop { HandBackStage = 3 };
+            sim.Cpu = t => t > busyFrom && t < busyTo ? 82 : 55;
+            sim.BiosTarget = t => t > busyFrom && t < busyTo ? 6400 : 3200;
+            sim.BeforeCall = (eax, ebx) =>
+            {
+                if (eax != DellSmm.SetFanState || ebx >> 8 != 3 || busyFrom < double.MaxValue)
+                    return;
+                busyFrom = sim.Time;
+                busyTo = busyFrom + 60;
+            };
+            var rig = new ScanRig(sim).RunUntil(() => sim.Time > busyTo);
+            Assert.Equal(ScanState.Waiting, rig.Scanner.State);
+            rig.RunUntil(() => rig.Scanner.State == ScanState.Finished, 1000);
+            Assert.Equal("0 2500 4900", Levels(rig.Scanner.Result.Fans[0]));
         }
 
         [Fact]

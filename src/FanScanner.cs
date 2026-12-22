@@ -12,6 +12,8 @@ namespace FanControl.DellWmiPlugin
     /// </summary>
     internal sealed class FanScanner
     {
+        /// <summary>The first step. Only listens: the fans are still with the BIOS.</summary>
+        public const string Listening = "BIOS control";
         public const float StopTemp = 85;
         private const float StartTemp = 70;
         private const double SettleInSeconds = 15;
@@ -23,7 +25,7 @@ namespace FanControl.DellWmiPlugin
         private const float MinGapRatio = 1.3f;
 
         private readonly FanHardware _hw;
-        private readonly Action _letGo;
+        private readonly Func<bool> _letGo;
         private readonly Action<string> _checkpoint;
         private readonly Action<string> _log;
 
@@ -36,13 +38,17 @@ namespace FanControl.DellWmiPlugin
         private double _notBefore;
         private int _attempts;
         private int _missedCpu;
+        private string _spoiled;
 
         public ScanState State { get; private set; }
         public ScanResult Result { get; private set; }
 
-        /// <param name="letGo">Called right before a scan starts; whoever drives the fans gives them back to the BIOS here.</param>
-        /// <param name="checkpoint">Called with the name of each step before it is taken, and with null once BIOS control is back.</param>
-        public FanScanner(FanHardware hw, Action letGo, Action<string> checkpoint, Action<string> log)
+        /// <param name="letGo">Called right before a scan starts; whoever drives the fans gives them back to the BIOS here. False if that failed.</param>
+        /// <param name="checkpoint">
+        /// Called with the name of each step before it is taken. When the scan has ended, the BIOS normally has its fans
+        /// back, but see <see cref="FanHardware.WithBios"/>: the caller has to keep trying if it hasn't.
+        /// </param>
+        public FanScanner(FanHardware hw, Func<bool> letGo, Action<string> checkpoint, Action<string> log)
         {
             _hw = hw;
             _letGo = letGo;
@@ -75,7 +81,6 @@ namespace FanControl.DellWmiPlugin
             _notBefore = _now + RetrySeconds;
             State = _attempts < MaxAttempts ? ScanState.Waiting : ScanState.GaveUp;
             _log("Fan scan stopped: " + reason + (State == ScanState.Waiting ? " It will be tried again later." : " It will be tried again at the next start."));
-            _checkpoint(null);
         }
 
         private bool ReadyToStart()
@@ -92,10 +97,12 @@ namespace FanControl.DellWmiPlugin
 
         private void Start()
         {
-            _letGo();
+            if (!_letGo())
+                return;
             _attempts++;
             _started = _now;
             _missedCpu = 0;
+            _spoiled = null;
             // A sensor already past the limit on a cool, idle laptop is stuck, not hot.
             _guarded = _hw.Temps.Where(t => !(t.Value >= StopTemp)).ToList();
             Result = new ScanResult { Switch = _hw.Switch.Name };
@@ -122,8 +129,12 @@ namespace FanControl.DellWmiPlugin
                 Result.Trace.Add(new TracePoint { Second = (int)Math.Round(_now - _started), Rpm = _hw.Fans.Select(f => (int?)f.Rpm).ToArray() });
                 if (_steps.MoveNext())
                     return;
+                if (_spoiled != null)
+                {
+                    Stop(_spoiled);
+                    return;
+                }
                 _hw.GiveToBios();
-                _checkpoint(null);
                 State = ScanState.Finished;
             }
         }
@@ -141,7 +152,7 @@ namespace FanControl.DellWmiPlugin
             var fans = _hw.Fans;
             Func<FanChannel, FanScan> scanOf = f => Result.Fans[fans.IndexOf(f)];
 
-            Step("BIOS control");
+            Step(Listening);
             var watch = new SettleWatch(fans, _now);
             while (!watch.Done(_now))
                 yield return true;
@@ -149,7 +160,7 @@ namespace FanControl.DellWmiPlugin
                 scanOf(f).BiosRpm = watch.Speed(f);
 
             Step("Taking control");
-            Result.SwitchAccepted = _hw.TakeFromBios();
+            Result.SwitchAccepted = Insist(_hw.TakeFromBios);
             if (Result.SwitchAccepted && fans.Any(f => IsBetweenListed(f, scanOf(f).BiosRpm)))
             {
                 watch = new SettleWatch(fans, _now);
@@ -166,12 +177,11 @@ namespace FanControl.DellWmiPlugin
             if (!Result.SwitchAccepted)
                 yield break;
 
-            for (int s = 1; s <= fans.Max(f => f.TopStage); s++)
+            for (int n = 1; n <= fans.Max(f => f.TopStage); n++)
             {
-                var running = fans.Where(f => s <= f.TopStage).ToList();
+                int s = n;
                 Step("Stage " + s);
-                foreach (var f in running)
-                    _hw.SetStage(f, s);
+                var running = fans.Where(f => s <= f.TopStage && Insist(() => _hw.SetStage(f, s))).ToList();
                 watch = new SettleWatch(running, _now);
                 do
                     yield return true;
@@ -180,6 +190,12 @@ namespace FanControl.DellWmiPlugin
                 {
                     scanOf(f).Stage(s).Measured = watch.Speed(f);
                     scanOf(f).Stage(s).State = f.State;
+                }
+                if (s > FanHardware.AssumedTopStage && _hw.CpuTemp.Value > StartTemp)
+                {
+                    // If this stage hands back to the BIOS, a busy BIOS can happen to run the fan at just the listed speed.
+                    _spoiled = "the CPU got too warm to judge stage " + s + ".";
+                    yield break;
                 }
             }
 
@@ -197,7 +213,8 @@ namespace FanControl.DellWmiPlugin
                 while (!watch.Done(_now));
 
                 Step("Holding a speed in between");
-                var others = fans.Where(f => targets.All(t => t.Fan != f)).ToDictionary(f => f, f => 1);
+                // A fan that took no stage before won't take one now; it just keeps doing what it does.
+                var others = fans.Where(f => targets.All(t => t.Fan != f) && scanOf(f).Stage(1).Measured.HasValue).ToDictionary(f => f, f => 1);
                 foreach (var step in SpeedHold.Run(_hw, targets, others, biosSeconds, () => _now))
                     yield return step;
 
@@ -207,6 +224,9 @@ namespace FanControl.DellWmiPlugin
                     yield break;
             }
         }
+
+        /// <summary>One refusal may be a hiccup, and the result of the scan is kept for good.</summary>
+        private static bool Insist(Func<bool> command) => command() || command() || command();
 
         private static bool IsBetweenListed(FanChannel fan, float? rpm)
         {

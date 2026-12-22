@@ -35,6 +35,7 @@ namespace FanControl.DellWmiPlugin.Tests
         private readonly Host _host = new Host();
         private SimLaptop _sim = new SimLaptop();
         private DellWmiPlugin _plugin;
+        private string _model = "Inspiron 13 5320";
 
         public void Dispose()
         {
@@ -48,7 +49,7 @@ namespace FanControl.DellWmiPlugin.Tests
         private void Start(string bios = "1.35.0", string folder = null)
         {
             _host.ControlSensors.Clear();
-            _plugin = new DellWmiPlugin(_host, _host, () => _sim, () => new Machine("Inspiron 13 5320", bios), folder ?? _folder, () => _sim.Time);
+            _plugin = new DellWmiPlugin(_host, _host, () => _sim, () => new Machine(_model, bios), folder ?? _folder, () => _sim.Time);
             _plugin.Initialize();
             _plugin.Load(_host);
         }
@@ -217,6 +218,244 @@ namespace FanControl.DellWmiPlugin.Tests
             Start();
             RunUntilScanned();
             Assert.Contains(_host.Lines, l => l.Contains("Ignoring the saved fan scan"));
+        }
+
+        // ---- the BIOS or WMI misbehaving ------------------------------------------
+
+        private bool IsGive(uint eax) => eax == _sim.Switch.On;
+        private void SkipScan() => File.WriteAllText(Path.Combine(_folder, "DellWmi.scan.interrupted"), "Stage 1");
+        private bool Marked => Files().Contains("DellWmi.scan.running");
+
+        private void SetAll(float percent)
+        {
+            foreach (var c in _host.ControlSensors)
+                c.Set(percent);
+        }
+
+        [Fact]
+        public void Hand_back_refused_for_a_while_is_repeated_until_it_works()
+        {
+            SkipScan();
+            Start();
+            SetAll(0);
+            Run(20);
+            double until = _sim.Time + 8;
+            _sim.Refuse = (eax, ebx) => IsGive(eax) && _sim.Time < until;
+            foreach (var c in _host.ControlSensors)
+                c.Reset();
+            Run(12);
+            Assert.True(_sim.BiosInControl);
+        }
+
+        [Fact]
+        public void Fans_the_bios_never_takes_back_run_at_full_speed_and_the_user_is_told()
+        {
+            Start();
+            _sim.Refuse = (eax, ebx) => IsGive(eax);
+            RunUntilScanned();
+            Run(30);
+            Assert.Equal(6600, _sim.Rpm(0), 1.0);
+            Assert.Equal(6600, _sim.Rpm(1), 1.0);
+            Assert.True(Marked, "after a crash now, the next start still has fans to give back");
+            Assert.Single(_host.Lines, l => l.Contains("does not take its fans back"));
+
+            _sim.Refuse = (eax, ebx) => false;
+            Run(2);
+            Assert.True(_sim.BiosInControl);
+            Assert.False(Marked);
+        }
+
+        [Fact]
+        public void Fans_that_cannot_be_given_back_on_exit_are_left_at_full_speed()
+        {
+            SkipScan();
+            Start();
+            SetAll(0);
+            Run(10);
+            _sim.Refuse = (eax, ebx) => IsGive(eax);
+            _plugin.Close();
+            _sim.Step(10);
+            Assert.Equal(4900, _sim.Rpm(0), 1.0);
+            Assert.Equal(4900, _sim.Rpm(1), 1.0);
+        }
+
+        [Fact]
+        public void Scan_stopped_by_heat_while_the_bios_refuses_is_still_cleaned_up()
+        {
+            double cpu = 50;
+            _sim.Cpu = t => cpu;
+            Start();
+            RunIntoScan();
+            double until = _sim.Time + 6;
+            _sim.Refuse = (eax, ebx) => IsGive(eax) && _sim.Time < until;
+            cpu = 86;
+            Run(2);
+            Assert.True(Marked);
+            Run(8);
+            Assert.True(_sim.BiosInControl);
+            Assert.False(Marked);
+        }
+
+        [Fact]
+        public void Failed_hand_back_on_exit_during_a_scan_is_made_up_for_at_the_next_start()
+        {
+            Start();
+            RunIntoScan();
+            _sim.BeforeCall = (eax, ebx) => { if (IsGive(eax)) throw new InvalidOperationException("WMI went away"); };
+            _plugin.Close();
+            Assert.False(_sim.BiosInControl);
+            _sim.BeforeCall = null;
+            Start();
+            Assert.True(_sim.BiosInControl);
+        }
+
+        [Fact]
+        public void Locked_marker_file_does_not_prevent_recovery()
+        {
+            Start();
+            RunIntoScan();
+            _sim.Writes.Clear();
+            using (new FileStream(Path.Combine(_folder, "DellWmi.scan.running"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                Start();
+                Assert.True(_sim.BiosInControl);
+                Assert.Equal(2, _host.ControlSensors.Count);
+                Run(200);
+                Assert.Equal(new[] { "give" }, _sim.Writes); // and no new scan
+            }
+        }
+
+        [Fact]
+        public void Nothing_touches_the_fans_after_closing()
+        {
+            SkipScan();
+            Start();
+            SetAll(74);
+            Run(5);
+            _plugin.Close();
+            _plugin.Update();
+            _host.ControlSensors[0].Set(0);
+            Assert.True(_sim.BiosInControl);
+            Assert.Equal("give", _sim.Writes.Last());
+        }
+
+        [Fact]
+        public void Update_waiting_for_a_close_in_progress_does_not_take_the_fans_again()
+        {
+            SkipScan();
+            for (int i = 0; i < 300; i++)
+            {
+                _sim = new SimLaptop();
+                Start();
+                _host.ControlSensors[0].Set(38);
+                _plugin.Update();
+                using (var closing = new ManualResetEventSlim())
+                {
+                    _sim.BeforeCall = (eax, ebx) => { if (IsGive(eax)) closing.Set(); };
+                    var update = new Thread(() => { closing.Wait(); _plugin.Update(); });
+                    update.Start();
+                    _plugin.Close();
+                    update.Join();
+                }
+                Assert.True(_sim.BiosInControl, "close " + i);
+            }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void One_failed_call_in_a_hold_does_not_leave_the_other_fan_slow(bool throws)
+        {
+            _sim = new SimLaptop { OnTake = OnTake.KeepSpeed, BiosTarget = t => 2500 };
+            Start();
+            RunUntilScanned();
+            Run(20);
+            int sets = 0;
+            _sim.Refuse = (eax, ebx) =>
+            {
+                if (eax != DellSmm.SetFanState || ebx != 0x301 || ++sets != 2)
+                    return false;
+                return throws ? throw new InvalidOperationException("WMI went away") : true;
+            };
+            _host.ControlSensors[1].Set(100);
+            _host.ControlSensors[0].Set(56);
+            Run(80);
+            Assert.True(sets > 2);
+            Assert.Equal(6600, _sim.Rpm(1), 1.0);
+            Assert.InRange(_sim.Rpm(0), 2900, 4500);
+        }
+
+        [Fact]
+        public void Refused_switch_is_repeated_like_in_v1()
+        {
+            SkipScan();
+            int takes = 0;
+            _sim.Refuse = (eax, ebx) => eax == _sim.Switch.Off && ++takes == 1;
+            Start();
+            SetAll(50); // stage 1, which is also what the BIOS reports, so no drift would ever be seen
+            Run(10);
+            Assert.False(_sim.BiosInControl);
+
+            _plugin.Close();
+            _sim = new SimLaptop();
+            _sim.Refuse = (eax, ebx) => eax == _sim.Switch.Off;
+            Start();
+            _host.Lines.Clear();
+            SetAll(100);
+            Run(50);
+            Assert.InRange(_sim.Writes.Count(w => w == "fan0=2"), 50, 60); // some BIOSes may listen to the stage alone
+            Assert.InRange(_host.Lines.Count, 0, 1);
+        }
+
+        [Fact]
+        public void Fan_without_a_control_is_never_switched_off()
+        {
+            SkipScan();
+            Start();
+            _host.ControlSensors[0].Set(0);
+            Run(20);
+            Assert.Equal(0, _sim.Rpm(0));
+            Assert.Equal(2500, _sim.Rpm(1), 1.0);
+        }
+
+        [Fact]
+        public void Fan_that_cannot_be_set_does_not_disturb_a_held_one()
+        {
+            _sim = new SimLaptop { OnTake = OnTake.KeepSpeed };
+            _sim.Refuse = (eax, ebx) => eax == DellSmm.SetFanState && (ebx & 0xFF) == 1;
+            Start();
+            RunUntilScanned();
+            _sim.Writes.Clear();
+            _host.ControlSensors[0].Set(56);
+            Run(300);
+            Assert.InRange(_sim.Writes.Count(w => w == "take"), 1, 3);
+            Assert.InRange(_sim.Rpm(0), 2900, 4500);
+        }
+
+        [Fact]
+        public void One_refused_call_does_not_spoil_the_scan()
+        {
+            int takes = 0, sets = 0;
+            _sim.Refuse = (eax, ebx) => (eax == _sim.Switch.Off && ++takes == 1) || (eax == DellSmm.SetFanState && ebx == 0x300 && ++sets == 1);
+            Start();
+            RunUntilScanned();
+            Assert.Contains(_host.Lines, l => l.Contains("Fan 1: off below 19%, 2500 RPM to 56%, 4900 RPM to 87%, 6600 RPM above"));
+        }
+
+        [Fact]
+        public void Scan_with_an_odd_model_name_or_a_slow_unlisted_fan_is_found_again()
+        {
+            _sim = new SimLaptop { ListsNothing = true, BiosTarget = t => 900 };
+            _sim.Step(30);
+            _model = "Latitude  5540\u0001";
+            Start();
+            RunUntilScanned();
+            _plugin.Close();
+            _sim = new SimLaptop();
+            Start();
+            Assert.DoesNotContain(_host.Lines, l => l.Contains("Ignoring"));
+            Run(200);
+            Assert.Empty(_sim.Writes);
         }
 
         [Fact]

@@ -93,8 +93,9 @@ Your own table is in the report. **If you are updating from v1.0, check your cur
 - **During the scan:** if any sensor reaches 85 °C, the CPU temperature can't be read or the laptop goes to sleep, the scan stops and the BIOS takes over. The plugin tries again later.
 - **If a scan is cut off:** the plugin notes each step before taking it. If FanControl or the laptop crashes during the scan, the next start gives the fans back to the BIOS, tells you which step it was, and does not scan again by itself.
 - **Hand-back on exit:** when FanControl closes, or all controls are set back to automatic, the plugin re-enables the BIOS's own fan control.
-- **One control, all fans:** Dell's BIOS hands over all fans or none. If you control only one, the others follow it, so none is left without cooling.
-- **Sleep/resume:** if the BIOS takes control back after resume, the plugin notices within about 20 seconds and re-applies your setting.
+- **One control, all fans:** Dell's BIOS hands over all fans or none. If you control only one, the others follow it. They never switch off, though: a fan only stops if its own control asks for that.
+- **If the BIOS doesn't take its fans back:** the plugin keeps trying. After 10 seconds without success it runs the fans at full speed and tells you, so they are never left slow with nobody watching.
+- **Sleep/resume:** if the BIOS takes control back after resume, the plugin notices within about 20 seconds and re-applies your setting. It can't notice while the BIOS happens to run the same stage you asked for.
 - **Crashes:** if FanControl is killed or crashes while it controls the fans, they stay at their last speed until you reboot or run the restore command below.
 
 Restore BIOS automatic fan control manually (admin PowerShell):
@@ -104,6 +105,8 @@ $i = Get-CimInstance -Namespace root\dcim\sysman\diagnostics -ClassName LegacyDi
 $b = [byte[]][BitConverter]::GetBytes([uint32]0x31a3); $z = [byte[]](0,0,0,0)
 Invoke-CimMethod -InputObject $i -MethodName Execute -Arguments @{EaxLen=[uint32]4;EaxVal=$b;EbxLen=[uint32]4;EbxVal=$z;EcxLen=[uint32]4;EcxVal=$z;EdxLen=[uint32]4;EdxVal=$z} | Out-Null
 ```
+
+A few models need `0x35a3` instead of `0x31a3` in that command: Dell G5 5505, Latitude 5480, E6440 and E7440, OptiPlex 7000, Precision 5530, 7510, 7540 and M4800, and XPS 13 7390.
 
 > **Use at your own risk.** The SMM commands were reverse-engineered by the Linux community, not documented by Dell. Test on your own machine and watch temperatures at first.
 

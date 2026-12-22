@@ -33,7 +33,7 @@ namespace FanControl.DellWmiPlugin
             try
             {
                 var scan = ScanText.Parse(File.ReadAllText(ScanFile));
-                if (scan.Model == model && scan.Bios == bios)
+                if (scan.Model == ScanText.OneLine(model) && scan.Bios == ScanText.OneLine(bios))
                     return scan;
                 problem = "it was made on " + scan.Model + " with BIOS " + scan.Bios;
             }
@@ -51,22 +51,27 @@ namespace FanControl.DellWmiPlugin
             File.WriteAllText(ReportFile, reportHtml, new UTF8Encoding(false));
         }
 
-        /// <summary>Notes the step about to be taken, on disk even if the machine freezes. Null: the scan is over.</summary>
-        public void Checkpoint(string step)
-        {
-            if (step == null)
-                File.Delete(RunningFile);
-            else
-                WriteThrough(RunningFile, step);
-        }
+        /// <summary>Notes the step about to be taken, on disk even if the machine freezes.</summary>
+        public void Checkpoint(string step) => WriteThrough(RunningFile, step);
 
-        /// <summary>If the last scan was cut off, returns the step it was at and remembers not to scan again.</summary>
+        /// <summary>The scan is over and cleaned up.</summary>
+        public void ClearCheckpoint() => File.Delete(RunningFile);
+
+        /// <summary>
+        /// If the last scan was cut off, returns the step it was at and remembers not to scan again. Never throws:
+        /// if the file is locked, it is simply found again at the next start.
+        /// </summary>
         public string TakeInterruptedStep()
         {
             if (!File.Exists(RunningFile))
                 return null;
-            string step = File.ReadAllText(RunningFile);
-            File.Move(RunningFile, InterruptedFile, true);
+            string step = "";
+            try
+            {
+                step = File.ReadAllText(RunningFile);
+                File.Move(RunningFile, InterruptedFile, true);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { }
             return step.Length > 0 ? step : "unknown step";
         }
 

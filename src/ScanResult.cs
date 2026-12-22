@@ -94,16 +94,18 @@ namespace FanControl.DellWmiPlugin
             return s.Stage <= FanHardware.AssumedTopStage || IsListedSpeed(s, last) ? Verdict.Level : Verdict.HandsBack;
         }
 
+        private static bool IsNear(float rpm, float expected) => Math.Abs(rpm - expected) <= ListedTolerance * expected;
+
         /// <summary>
-        /// From stage 3 up the number can mean "back to the BIOS", so the fan has to reach the listed speed, corrected
-        /// by how far off the list was for the level below.
+        /// From stage 3 up the number can mean "back to the BIOS", so the fan has to reach the listed speed, as it is
+        /// or corrected by how far off the list was for the level below.
         /// </summary>
         private static bool IsListedSpeed(StageScan s, StageScan last)
         {
             if (!(s.Listed > 0))
                 return false;
-            float expected = s.Listed.Value * (last?.Listed > 0 ? last.Measured.Value / last.Listed.Value : 1);
-            return Math.Abs(s.Measured.Value - expected) <= ListedTolerance * expected;
+            float corrected = s.Listed.Value * (last?.Listed > 0 ? last.Measured.Value / last.Listed.Value : 1);
+            return IsNear(s.Measured.Value, s.Listed.Value) || IsNear(s.Measured.Value, corrected);
         }
     }
 

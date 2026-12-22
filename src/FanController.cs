@@ -12,6 +12,7 @@ namespace FanControl.DellWmiPlugin
         private const double DriftSeconds = 20;     // reported stages lag behind for several seconds
         private const double HeldDriftSeconds = 10;
         private const int MaxHoldFailures = 3;
+        private const double StrandedSeconds = 10;
         private const double GoodHoldSeconds = 600; // one that lasted this long proves that holding works
 
         private sealed class Channel
@@ -20,6 +21,7 @@ namespace FanControl.DellWmiPlugin
             public LevelPlan Plan;
             public float? Requested;
             public FanLevel Applied;
+            public FanLevel Refused;
             public double? DriftingSince;
             public int HoldFailures;
             public double? HeldSince;
@@ -30,6 +32,8 @@ namespace FanControl.DellWmiPlugin
         private readonly List<Channel> _channels;
         private bool _inControl;
         private bool _emergency;
+        private bool _refusalLogged;
+        private double? _strandedSince;
         private IEnumerator<bool> _hold;
         private List<SpeedHold.Target> _holdTargets;
         private double _now;
@@ -60,14 +64,44 @@ namespace FanControl.DellWmiPlugin
         /// <summary>Asks for a percentage, or with null gives this fan up. Takes effect at the next <see cref="Tick"/> or <see cref="Apply"/>.</summary>
         public void Request(FanChannel fan, float? percent) => For(fan).Requested = percent;
 
-        /// <summary>Gives all fans back to the BIOS, but remembers the requests.</summary>
-        public void Release()
+        /// <summary>True while a curve is in charge of the fans.</summary>
+        public bool Driving => _inControl;
+
+        /// <summary>True if the BIOS has been refusing to take its fans back, and they were set to full speed instead.</summary>
+        public bool Stranded { get; private set; }
+
+        /// <summary>Gives all fans back to the BIOS, but remembers the requests. False if the BIOS hasn't taken them.</summary>
+        public bool Release()
         {
             _hold = null;
-            _hw.GiveToBios();
             _inControl = false;
             foreach (var c in _channels)
                 c.Applied = null;
+            return _hw.GiveToBios();
+        }
+
+        /// <summary>For fans that neither a curve nor the BIOS looks after.</summary>
+        public void FullSpeed()
+        {
+            foreach (var c in _channels)
+                if (c.Applied != c.Plan.Top && _hw.SetStage(c.Fan, c.Plan.Top.Stage))
+                    c.Applied = c.Plan.Top;
+        }
+
+        /// <summary>Nobody asks for anything, so the fans belong to the BIOS. Makes sure that it has them.</summary>
+        private void Idle()
+        {
+            if (_inControl ? Release() : _hw.GiveToBios())
+            {
+                _strandedSince = null;
+                Stranded = false;
+                return;
+            }
+            _strandedSince = _strandedSince ?? _now;
+            if (_now - _strandedSince.Value < StrandedSeconds)
+                return;
+            Stranded = true;
+            FullSpeed();
         }
 
         /// <summary>Call after every <see cref="FanHardware.Poll"/>.</summary>
@@ -81,7 +115,7 @@ namespace FanControl.DellWmiPlugin
             _now = now;
             if (_channels.All(c => c.Requested == null))
             {
-                Release();
+                Idle();
                 return;
             }
 
@@ -94,7 +128,7 @@ namespace FanControl.DellWmiPlugin
             CheckForDrift();
             var wanted = _channels.ToDictionary(c => c, Wanted);
 
-            if (_hold != null && _channels.All(c => wanted[c] == c.Applied))
+            if (_hold != null && _channels.All(c => wanted[c] == (c.Applied ?? c.Refused)))
             {
                 if (freshReadings) // it judges speeds by consecutive readings
                     ContinueHold();
@@ -114,25 +148,32 @@ namespace FanControl.DellWmiPlugin
             {
                 foreach (var c in _channels)
                     c.Applied = null; // so that a call failing below is made up for at the next update
-                if (!_hw.TakeFromBios())
+                // If refused, the stages are sent all the same, as some BIOSes may listen to them, and all is repeated
+                // at the next update.
+                _inControl = _hw.TakeFromBios();
+                if (!_inControl && !_refusalLogged)
                     _log("The BIOS rejected the command that hands over fan control.");
-                _inControl = true;
+                _refusalLogged = !_inControl;
                 changed = _channels;
             }
 
-            bool newHold = false;
-            foreach (var c in changed)
+            foreach (var c in changed.Where(c => !wanted[c].Held))
             {
-                var level = wanted[c];
+                // A refused stage is tried again at the next update, or when a running hold is over.
+                bool done = _hw.SetStage(c.Fan, wanted[c].Stage);
+                c.Applied = done ? wanted[c] : null;
+                c.Refused = done ? null : wanted[c];
                 c.DriftingSince = null;
-                if (level.Held)
-                    newHold = true;
-                else if (!_hw.SetStage(c.Fan, level.Stage))
-                    continue; // tried again at the next update
-                c.Applied = level;
             }
-            if (newHold)
-                StartHold();
+            var toHold = changed.Where(c => wanted[c].Held).ToList();
+            if (toHold.Count == 0 || !_inControl)
+                return;
+            foreach (var c in toHold)
+            {
+                c.Applied = wanted[c];
+                c.DriftingSince = null;
+            }
+            StartHold();
         }
 
         private FanLevel Wanted(Channel c)
@@ -142,6 +183,9 @@ namespace FanControl.DellWmiPlugin
             // The BIOS switch covers every fan, so one without a control would be stuck at whatever it was doing.
             float percent = c.Requested ?? _channels.Max(o => o.Requested ?? 0);
             var level = c.Plan.Pick(percent);
+            // Off is for whoever asked for it. The other fan may cool something this curve knows nothing about.
+            if (c.Requested == null && level == c.Plan.Levels[0])
+                level = c.Plan.Levels[1];
             return level.Held && c.HoldFailures >= MaxHoldFailures ? c.Plan.StageAbove(level) : level;
         }
 
@@ -210,7 +254,7 @@ namespace FanControl.DellWmiPlugin
                     continue;
                 }
                 HoldFailed(c);
-                c.Applied = null; // chosen again at the next update
+                _inControl = false; // it may have ended at any point, so set every fan again at the next update
             }
         }
     }

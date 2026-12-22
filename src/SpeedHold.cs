@@ -80,8 +80,9 @@ namespace FanControl.DellWmiPlugin
             foreach (var t in targets)
                 t.Held = null;
 
-            // The switch takes all fans at the same moment, so they have to pass their marks together.
-            if (targets.Max(Offset) - targets.Min(Offset) > 0.25f)
+            // The switch takes all fans at the same moment, so they have to pass their marks together. And a fan that is
+            // already near its mark would be far past it by the next reading. In both cases start from the lower stage.
+            if (targets.Max(Offset) - targets.Min(Offset) > 0.25f || targets.Any(t => Math.Abs(Offset(t)) < 0.3f))
             {
                 foreach (var t in targets)
                     hw.SetStage(t.Fan, t.LowStage);
@@ -116,7 +117,8 @@ namespace FanControl.DellWmiPlugin
             if (!hw.TakeFromBios())
                 yield break;
             foreach (var other in others)
-                hw.SetStage(other.Key, other.Value);
+                if (!hw.SetStage(other.Key, other.Value))
+                    yield break; // it would be stuck at whatever speed it had
 
             var watch = new SettleWatch(targets.Select(t => t.Fan), now());
             do

@@ -203,6 +203,25 @@ namespace FanControl.DellWmiPlugin.Tests
             }
         }
 
+        [Theory]
+        [InlineData(2500)]
+        [InlineData(3000)]
+        [InlineData(3500)]
+        [InlineData(3700)]
+        [InlineData(4100)]
+        [InlineData(4900)]
+        [InlineData(0)]
+        public void Hold_works_at_the_first_try_wherever_the_fan_starts(double from)
+        {
+            var sim = new SimLaptop { OnTake = OnTake.KeepSpeed };
+            var rig = new Rig(sim);
+            sim.BiosTarget = t => from;
+            rig.Run(10).Ask(54).Run(60);
+            Assert.InRange(rig.Sim.Rpm(0), 3100, 4300);
+            Assert.InRange(rig.Sim.Writes.Count(w => w == "take"), 1, 2);
+            Assert.Empty(rig.Log);
+        }
+
         [Fact]
         public void Hold_lost_once_in_a_while_is_not_given_up()
         {

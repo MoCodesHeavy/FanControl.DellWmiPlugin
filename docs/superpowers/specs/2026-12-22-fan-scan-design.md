@@ -44,7 +44,7 @@ It is a state machine advanced by FanControl's own once-a-second update, so ther
 
 | Verdict | Rule |
 |---|---|
-| level | clearly faster (8%) than the last level; from stage 3 up, also within 12% of the listed RPM, after correcting for how far off the list was one level below |
+| level | clearly faster (8%) than the last level; from stage 3 up, also within 12% of the listed RPM, either as it is or corrected for how far off the list was one level below |
 | same as lower stage | within 8% of the last level |
 | hands back to BIOS | anything else |
 | no spin | below 200 RPM |
@@ -56,6 +56,9 @@ apply without a new scan.
 
 - Any sensor reaching 85 °C, a lost CPU reading, or a pause over 10 s (sleep) stops the scan and restores BIOS
   control. It tries again after 10 minutes, three times per run of FanControl.
+- If the CPU is above 70 °C when a stage from 3 up settles, the scan stops and tries again later. A busy BIOS could
+  be running the fan at just the listed speed.
+- A command that is refused is sent up to three times, so one hiccup does not end up in the saved result.
 - A marker file records each step before it is taken. If it is still there at the next start, the last scan
   took FanControl or the laptop down with it: BIOS control is restored and the scan does not run again by itself.
 - Saved values are range-checked. Files live next to the plugin, where only administrators can write.
@@ -63,10 +66,12 @@ apply without a new scan.
 ## Control
 
 - Levels are sorted by measured RPM. A curve percentage picks the nearest level as a share of the top level.
-- The BIOS switch covers all fans at once, so a fan without a control follows the fastest controlled one.
+- The BIOS switch covers all fans at once, so a fan without a control follows the fastest controlled one,
+  but never below its lowest stage: only its own control can switch it off.
 - A held level is watched by RPM. If it drifts out of its gap for 10 s it is caught again. After three failures
   the next faster stage is used until FanControl restarts. A hold that lasted ten minutes clears earlier failures.
-- If the BIOS can't be given its fans back because a call fails, the plugin keeps trying at every update.
+- If the BIOS doesn't take its fans back, the plugin keeps trying at every update. After 10 s it runs them at full
+  speed and tells the user. The scan's marker file stays until the BIOS or a curve is in charge again.
 - Emergency: at 95 °C every fan goes to its top level until the CPU is back to 90 °C.
 
 ## Approaches considered
