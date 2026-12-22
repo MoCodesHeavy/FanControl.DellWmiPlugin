@@ -61,25 +61,39 @@ namespace FanControl.DellWmiPlugin
             public FanChannel Fan;
             public int LowStage;
             public int HighStage;
+            public float LowRpm;
+            public float HighRpm;
             public float Aim;
             public float? Held;
         }
 
         private const double DriveSeconds = 15;
 
+        /// <summary>Distance from the wanted speed, as a share of the gap between the two stages.</summary>
+        private static float Offset(Target t) => ((t.Fan.Rpm ?? 0) - t.Aim) / (t.HighRpm - t.LowRpm);
+
         /// <summary>One step per update; enumerate until it ends, then read <see cref="Target.Held"/>.</summary>
         /// <param name="others">Stages to keep on the fans that are not being held.</param>
         /// <param name="biosSeconds">How long the BIOS gets control in between; 0 means straight on and off.</param>
         public static IEnumerable<bool> Run(FanHardware hw, List<Target> targets, Dictionary<FanChannel, int> others, int biosSeconds, Func<double> now)
         {
-            var rising = targets.ToDictionary(t => t, t => (t.Fan.Rpm ?? 0) < t.Aim);
             foreach (var t in targets)
-            {
                 t.Held = null;
-                hw.SetStage(t.Fan, rising[t] ? t.HighStage : t.LowStage);
+
+            // The switch takes all fans at the same moment, so they have to pass their marks together.
+            if (targets.Max(Offset) - targets.Min(Offset) > 0.25f)
+            {
+                foreach (var t in targets)
+                    hw.SetStage(t.Fan, t.LowStage);
+                var together = new SettleWatch(targets.Select(t => t.Fan), now());
+                do
+                    yield return true;
+                while (!together.Done(now()));
             }
 
-            // Fans pass their marks at slightly different moments, and the switch takes them all, so go by the average.
+            var rising = targets.ToDictionary(t => t, t => (t.Fan.Rpm ?? 0) < t.Aim);
+            foreach (var t in targets)
+                hw.SetStage(t.Fan, rising[t] ? t.HighStage : t.LowStage);
             Func<double> distance = () => targets.Average(t => ((t.Fan.Rpm ?? 0) - t.Aim) * (rising[t] ? 1 : -1));
             double start = now(), before = distance(), here;
             while (true)

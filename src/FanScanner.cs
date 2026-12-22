@@ -235,7 +235,7 @@ namespace FanControl.DellWmiPlugin
                 // Aim away from the BIOS's own speed, or holding could not be told apart from the BIOS steering.
                 if (bios.HasValue && Math.Abs(bios.Value - aim) < 0.12f * aim)
                     aim = gap.low.Rpm + (bios.Value > aim ? 0.35f : 0.65f) * (gap.high.Rpm - gap.low.Rpm);
-                targets.Add(new SpeedHold.Target { Fan = fan, LowStage = gap.low.Stage, HighStage = gap.high.Stage, Aim = (float)Math.Round(aim) });
+                targets.Add(new SpeedHold.Target { Fan = fan, LowStage = gap.low.Stage, HighStage = gap.high.Stage, LowRpm = gap.low.Rpm, HighRpm = gap.high.Rpm, Aim = (float)Math.Round(aim) });
             }
             return targets;
         }
