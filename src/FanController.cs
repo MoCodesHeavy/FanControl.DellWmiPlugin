@@ -9,6 +9,10 @@ namespace FanControl.DellWmiPlugin
     {
         private const float EmergencyTemp = 95;    // °C: top speed regardless of the curve...
         private const float EmergencyOverTemp = 90; // ...until it has cooled down to this
+        private const double RescueAfter = 15;      // seconds that full speed gets to help before the BIOS may try...
+        private const float RescuedTemp = 85;       // ...until it has cooled down to this...
+        private const double RescueSettles = 3, RescueShare = 0.97, FastShare = 0.9; // ...or turns out to blow less...
+        private const double RescueAgainSeconds = 1800;            // ...and then not again for a while
         private const double DriftSeconds = 20;     // reported stages lag behind for several seconds
         private const double HeldDriftSeconds = 10;
         private const double WrongSpeedSeconds = 60; // without getting any closer
@@ -36,6 +40,10 @@ namespace FanControl.DellWmiPlugin
             public double? WrongStageSince, WrongSpeedSince;
             public float LeastMiss = float.PositiveInfinity;
             public double SetAt;
+            /// <summary>True if it has been where it should be since then.</summary>
+            public bool Obeyed;
+            /// <summary>The fastest it has been seen at its top stage.</summary>
+            public float TopSeen;
             public Struggle Struggle;
             public double PushUntil;
             public readonly HashSet<int> AcceptedStages = new HashSet<int>();
@@ -63,6 +71,10 @@ namespace FanControl.DellWmiPlugin
         private bool _repeatLogged;
         private double _aloneUntil = double.NegativeInfinity;
         private double _peace = ShortestPeace;
+        private double? _hotSince, _rescuedSince;
+        private double _rescueFrom = double.NegativeInfinity;
+        private double _rescueRest = RescueAgainSeconds;
+        private bool _rescueLogged;
 
         public FanController(FanHardware hw, ScanResult scan, Action<string> log, bool smooth = true)
         {
@@ -96,6 +108,9 @@ namespace FanControl.DellWmiPlugin
 
         /// <summary>True if the BIOS has been refusing to take its fans back, and they were set to full speed instead.</summary>
         public bool Stranded { get; private set; }
+
+        /// <summary>True while the BIOS has the fans because full speed was not enough.</summary>
+        public bool Rescuing => _rescuedSince.HasValue;
 
         /// <summary>True while a BIOS that would not let go of its fans is left alone.</summary>
         public bool LeftAlone { get; private set; }
@@ -148,6 +163,7 @@ namespace FanControl.DellWmiPlugin
             _now = now;
             if (_channels.All(c => c.Requested == null))
             {
+                _rescuedSince = null;
                 Idle();
                 return;
             }
@@ -158,11 +174,13 @@ namespace FanControl.DellWmiPlugin
             }
             LeftAlone = false;
 
-            float? cpu = _hw.CpuTemp?.Value;
-            if (cpu >= EmergencyTemp)
+            float? hottest = _hw.Hottest;
+            if (hottest >= EmergencyTemp)
                 _emergency = true;
-            else if (cpu <= EmergencyOverTemp)
+            else if (hottest <= EmergencyOverTemp)
                 _emergency = false;
+            if (Rescue(hottest))
+                return;
 
             CheckForDrift();
             if (LeftAlone)
@@ -217,6 +235,7 @@ namespace FanControl.DellWmiPlugin
                 c.WrongStageSince = c.WrongSpeedSince = null;
                 c.LeastMiss = float.PositiveInfinity;
                 c.SetAt = now;
+                c.Obeyed = false;
                 c.Fan.Watched = WatchPolls;
             }
             foreach (var c in changed.Where(c => wanted[c].Smooth))
@@ -236,6 +255,43 @@ namespace FanControl.DellWmiPlugin
                 c.DriftingSince = null;
             }
             StartHold();
+        }
+
+        /// <summary>
+        /// Some BIOSes can run their fans faster than the fastest stage they offer. So if full speed does not get the heat down,
+        /// they get the fans for as long as they do better with them. True while the BIOS has them.
+        /// </summary>
+        private bool Rescue(float? hottest)
+        {
+            if (_rescuedSince.HasValue)
+            {
+                bool slower = _now - _rescuedSince >= RescueSettles && _hw.RealFans.Any(f => !(f.Rpm >= RescueShare * For(f).TopSeen));
+                if (hottest > RescuedTemp && !(slower && hottest >= EmergencyOverTemp))
+                    return _hw.GiveToBios() || true;
+                if (slower && hottest >= EmergencyOverTemp)
+                {
+                    _rescueFrom = _now + _rescueRest;
+                    _rescueRest = Math.Min(LongestPeace, 2 * _rescueRest);
+                }
+                _rescuedSince = null;
+                return false;
+            }
+
+            // Without a speed there is no telling who does better, and a fan on its way up has not shown yet what it can do.
+            foreach (var c in _channels.Where(c => c.Applied == c.Plan.Top && _inControl && c.Fan.Rpm > c.TopSeen))
+                c.TopSeen = c.Fan.Rpm.Value;
+            bool allOut = _inControl && _channels.All(c => c.Applied == c.Plan.Top)
+                && _hw.RealFans.All(f => f.Rpm >= FastShare * For(f).Plan.Top.Rpm);
+            _hotSince = allOut && hottest >= EmergencyTemp ? _hotSince ?? _now : (double?)null;
+            if (_hotSince == null || _now - _hotSince < RescueAfter || _now < _rescueFrom)
+                return false;
+            if (!_rescueLogged)
+                _log("Full speed does not get it below " + EmergencyTemp + " °C, so the BIOS gets the fans until it is cooler, unless it runs them slower.");
+            _rescueLogged = true;
+            _rescuedSince = _now;
+            _hotSince = null;
+            Release();
+            return true;
         }
 
         private FanLevel Wanted(Channel c)
@@ -298,7 +354,7 @@ namespace FanControl.DellWmiPlugin
                     continue;
 
                 c.HoldFailures++;
-                c.Struggle.Lose(_now, 0); // a BIOS that helps itself to the fans does so at any speed
+                c.Struggle.Lose(_now, c.Glide.Proven ? _now - c.Glide.Since : 0); // a BIOS that helps itself to the fans does so at any speed
                 c.Glide = null;
                 c.Applied = null;
                 _inControl = false; // most likely the BIOS took the fans back, so take them again at the next update
@@ -357,7 +413,7 @@ namespace FanControl.DellWmiPlugin
                     miss = Math.Min(miss, Math.Abs(fan.Rpm.Value - accepted));
             }
             bool wrongSpeed = miss > Math.Max(WrongRpm, WrongShare * level.Rpm);
-            bool stands = wrongSpeed && fan.Rpm < 1;
+            bool stands = wrongSpeed && fan.Stands;
 
             c.WrongStageSince = wrongStage ? c.WrongStageSince ?? _now : (double?)null;
             if (!wrongSpeed)
@@ -372,23 +428,34 @@ namespace FanControl.DellWmiPlugin
             }
             if (wrongStage || wrongSpeed)
                 fan.Watched = WatchPolls;
+            else
+            {
+                c.Obeyed = true;
+                c.Struggle.Calm(_now);
+            }
             if (_now - c.WrongStageSince >= DriftSeconds || _now - c.WrongSpeedSince >= (stands ? StandstillSeconds : WrongSpeedSeconds))
                 Lost(c, level, wrongStage, wrongSpeed, stands);
         }
 
         private void Lost(Channel c, FanLevel level, bool wrongStage, bool wrongSpeed, bool stands)
         {
-            bool goOn = c.Struggle.Lose(_now, c.WrongStageSince - c.SetAt ?? 0);
+            bool goOn = c.Struggle.Lose(_now, c.Obeyed ? Math.Min(c.WrongStageSince ?? _now, c.WrongSpeedSince ?? _now) - c.SetAt : 0);
             if (c.Struggle.News)
                 _log("Fan " + (c.Fan.Index + 1) + " is not at its stage any more; taking control again."); // for example after sleep
             if (goOn)
             {
                 if (RepeatEvery.HasValue && !_repeatLogged)
                     _log("The BIOS keeps taking its fans back, so the plugin repeats every " + Math.Round(RepeatEvery.Value) + " seconds what it wants.");
-                _repeatLogged = RepeatEvery.HasValue;
+                _repeatLogged |= RepeatEvery.HasValue;
                 if (stands)
                     c.PushUntil = _now + PushSeconds; // an old fan may need more to start than to keep going
                 _inControl = false;
+            }
+            else if (!_hw.RealFans.Contains(c.Fan))
+            {
+                c.AcceptedStages.Add(c.Fan.State.Value);
+                c.Struggle.Settle();
+                _log("Fan " + (c.Fan.Index + 1) + " has never turned, so it is probably not there. Its stage does not matter any more.");
             }
             else if (!wrongStage || (c.Plan.Measured && !wrongSpeed && c.Fan.Rpm.HasValue))
             {

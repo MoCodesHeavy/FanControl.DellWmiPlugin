@@ -117,6 +117,8 @@ namespace FanControl.DellWmiPlugin.Tests
                 Run(random.Next(40));
                 cpu = 96;
                 Run(90);
+                if (control.Rescuing)
+                    Run(90); // the BIOS is just being asked whether it can do better
                 foreach (var f in hw.Fans)
                     if (sim.Rpm(f.Index) < 0.95 * Math.Min(control.PlanFor(f).Top.Rpm, (sim.Real ?? sim.Listed)[control.PlanFor(f).Top.Stage]))
                         problems.Add(laptop + ": hot, but fan " + f.Index + " at " + sim.Rpm(f.Index).ToString("0"));

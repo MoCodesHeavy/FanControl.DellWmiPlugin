@@ -19,6 +19,9 @@ namespace FanControl.DellWmiPlugin
         /// <summary>True if the BIOS leaves no doubt about the unit it counts in.</summary>
         public bool SureOfUnit;
         public int TooFast;
+        /// <summary>True if it has been seen turning.</summary>
+        public bool Turned;
+        public bool Stands => Rpm < FanHardware.SlowestRpm;
         /// <summary>The stage it was last sent to, while the BIOS is not in charge.</summary>
         public int? Sent;
 
@@ -32,6 +35,21 @@ namespace FanControl.DellWmiPlugin
         public float? Value;
         public bool Moving;
         public int ReadAt;
+        /// <summary>The lowest of the last three readings, so that a single wrong one does nothing.</summary>
+        public float? Lasting { get; private set; }
+        /// <summary>The coolest it has ever been.</summary>
+        public float Coolest { get; private set; } = float.PositiveInfinity;
+        private float? _before, _beforeThat;
+
+        public void Note(float? value)
+        {
+            Moving = value.HasValue && Value.HasValue && Math.Abs(value.Value - Value.Value) >= FanHardware.MovingTemp;
+            Lasting = value.HasValue && _before.HasValue && _beforeThat.HasValue ? Math.Min(value.Value, Math.Min(_before.Value, _beforeThat.Value)) : (float?)null;
+            _beforeThat = _before;
+            _before = Value = value;
+            if (value < Coolest)
+                Coolest = value.Value;
+        }
     }
 
     /// <summary>Fans, temperature sensors and the BIOS control switch, on top of raw SMM calls.</summary>
@@ -43,10 +61,13 @@ namespace FanControl.DellWmiPlugin
         private const int MaxStage = 6;
         private const int MaxGives = 9;
         private const int FastestRpm = 20000;
+        internal const int SlowestRpm = 200;         // no fan turns more slowly, but some sensors jitter around 0
         private const int FastestInOldUnits = 10000; // the models that count in units of 30 RPM have no faster fans
         private const int SureAfter = 3;             // readings in a row
         private const int StateEvery = 5;            // polls
-        private const float WarmTemp = 65, MovingTemp = 3; // °C
+        private const float WarmTemp = 65;           // °C
+        internal const float MovingTemp = 3;
+        private const float NeverCool = 90;          // a sensor that has never been below this is broken, or no thermometer
 
         private static readonly string[] TempLabels = { "CPU", "GPU", "SODIMM", "Other", "Ambient", "Other" };
 
@@ -79,14 +100,13 @@ namespace FanControl.DellWmiPlugin
             var turn = Temps.Where(t => !Urgent(t)).OrderBy(t => t.ReadAt).FirstOrDefault();
             foreach (var t in Temps.Where(t => everything || Urgent(t) || t == turn).ToList())
             {
-                float? value = ReadTemp(t.Index);
-                t.Moving = value.HasValue && t.Value.HasValue && Math.Abs(value.Value - t.Value.Value) >= MovingTemp;
-                t.Value = value;
+                t.Note(ReadTemp(t.Index));
                 t.ReadAt = _polls;
             }
             foreach (var fan in Fans)
             {
                 fan.Rpm = ReadRpm(fan);
+                fan.Turned |= fan.Rpm >= SlowestRpm;
                 if (!everything && fan.Watched == 0 && (_polls + fan.Index) % StateEvery != 0)
                     continue;
                 uint v;
@@ -95,13 +115,24 @@ namespace FanControl.DellWmiPlugin
             }
         }
 
+        /// <summary>
+        /// Some BIOSes report a fan that isn't there. It never turns, although others do. Until the first one does, all count.
+        /// </summary>
+        public List<FanChannel> RealFans => Fans.Any(f => f.Turned) ? Fans.Where(f => f.Turned).ToList() : Fans;
+
+        /// <summary>Everything but the processor that can get too hot, as far as this laptop has sensors for it.</summary>
+        public IEnumerable<TempChannel> OtherParts => Temps.Where(t => t != CpuTemp && t.Lasting.HasValue && t.Coolest < NeverCool);
+
+        /// <summary>The temperature of the hottest part; null if nothing can be read.</summary>
+        public float? Hottest => OtherParts.Select(t => t.Lasting).Concat(new[] { CpuTemp?.Value }).Max();
+
         private bool Urgent(TempChannel t) => t == CpuTemp || t.Value >= WarmTemp || t.Moving;
 
         /// <summary>For when the BIOS can't be reached: old readings would look like a laptop on which nothing changes.</summary>
         public void Forget()
         {
             foreach (var t in Temps)
-                t.Value = null;
+                t.Note(null);
             foreach (var fan in Fans)
                 fan.Rpm = fan.State = null;
         }

@@ -26,6 +26,8 @@ namespace FanControl.DellWmiPlugin
         private const double TrendAhead = 5;       // seconds; further, and every short burst looks like the end of the world
         private const float RampBelow = 18, RampAbove = 4; // °C around the target, without a forecast
 
+        private const float OthersTarget = 70;     // °C; an autopilot with this target looks after the others as they are
+
         public readonly string Name;
         public readonly float Target;
         /// <summary>Cooling comes first: it never lets the fan stop, takes the first sign of work seriously and slows down late.</summary>
@@ -52,7 +54,8 @@ namespace FanControl.DellWmiPlugin
         /// <param name="outlook">Null if nobody can tell what is coming.</param>
         /// <param name="choices">The percentages that make a difference, slowest first.</param>
         /// <param name="flying">True while the fans really do what this autopilot asks for.</param>
-        public void Tick(double now, float temp, float trend, Outlook outlook, IReadOnlyList<int> choices, bool flying)
+        /// <param name="others">The percentage that everything but the processor needs, if it were this many degrees warmer.</param>
+        public void Tick(double now, float temp, float trend, Outlook outlook, IReadOnlyList<int> choices, bool flying, Func<float, float> others = null)
         {
             double seconds = Math.Max(0, Math.Min(5, now - (_last ?? now)));
             _last = now;
@@ -80,6 +83,13 @@ namespace FanControl.DellWmiPlugin
                 float ahead = (float)(temp + TrendAhead * trend);
                 needed = Slowest(choices, c => c >= Ramp(ahead));
                 enough = Slowest(choices, c => c >= Ramp(Math.Max(temp, ahead) + MarginSlower));
+            }
+
+            if (others != null)
+            {
+                float early = (OthersTarget - Target) / 4; // the cooler this one likes it, the sooner
+                needed = Math.Max(needed, Slowest(choices, c => c >= others(early)));
+                enough = Math.Max(enough, Slowest(choices, c => c >= others(early + MarginSlower)));
             }
 
             if (Percent == null || needed > Percent)

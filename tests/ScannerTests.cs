@@ -78,6 +78,7 @@ namespace FanControl.DellWmiPlugin.Tests
             yield return Row("Fans off when the scan starts", "0 2500 4900 6600", new SimLaptop { BiosTarget = t => 0 });
             yield return Row("BIOS takes over again after 5 seconds", "0 2500 4900 6600", new SimLaptop { StealAfter = 5 });
             yield return Row("BIOS takes over again and hides it", "0 2500 4900 6600", new SimLaptop { StealAfter = 5, HidesTheft = true });
+            yield return Row("Tower: five fans, with gaps in the numbers", "0 2500 4900 6600", new SimLaptop(5) { Numbers = new[] { 0, 2, 3, 5, 6 } });
             yield return Row("Alternate command pair", "0 2500 4900 6600", new SimLaptop { Switch = BiosSwitch.Alternate });
         }
 

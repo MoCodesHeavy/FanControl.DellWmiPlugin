@@ -239,10 +239,10 @@ namespace FanControl.DellWmiPlugin
 <title>Fan report: {{title}}</title>
 <style>
 :root { color-scheme: light dark; --page:#f6f6f5; --card:#fff; --ink:#191919; --soft:#5f5f5f; --rule:#e3e3e1; --accent:#1b64be;
-  --f1:#257de0; --f2:#f47230; --f3:#00b894; --f4:#f2a600;
+  --f1:#257de0; --f2:#f47230; --f3:#00b894; --f4:#f2a600; --f5:#ee7fac; --f6:#008a17; --f7:#6a4ce2; --f8:#ec4647;
   --s0:#ececea; --s1:#cce3fd; --s2:#84b9f3; --s3:#338ced; --s4:#1b64be; --s5:#0e3d7e; --on-light:#191919; --on-dark:#fff; }
 @media (prefers-color-scheme: dark) { :root { --page:#111; --card:#191919; --ink:#efefef; --soft:#a3a3a3; --rule:#2f2f2f; --accent:#6aabf1;
-  --f1:#338ced; --f2:#e76624; --f3:#00a888; --f4:#d28e05; --s0:#2a2a2a; } }
+  --f1:#338ced; --f2:#e76624; --f3:#00a888; --f4:#d28e05; --f5:#e24d8b; --f6:#0aac23; --f7:#9887ef; --f8:#eb6263; --s0:#2a2a2a; } }
 * { box-sizing:border-box; }
 body { margin:0; background:var(--page); color:var(--ink); font:16px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; }
 main { max-width:920px; margin:0 auto; padding:48px 20px 72px; }
@@ -265,14 +265,17 @@ tr:last-child td { border-bottom:0; }
 .legend { display:flex; gap:18px; font-size:14px; margin:12px 0 4px; }
 .legend i { display:inline-block; width:18px; height:0; border-top:2px solid; vertical-align:middle; margin-right:7px; }
 i.f1 { border-color:var(--f1); } i.f2 { border-color:var(--f2); } i.f3 { border-color:var(--f3); } i.f4 { border-color:var(--f4); }
+i.f5 { border-color:var(--f5); } i.f6 { border-color:var(--f6); } i.f7 { border-color:var(--f7); } i.f8 { border-color:var(--f8); }
 .plot { position:relative; min-width:640px; }
 svg { display:block; width:100%; height:auto; overflow:visible; }
 .grid, .step { stroke:var(--rule); stroke-width:1; fill:none; }
 .hair { stroke:var(--soft); stroke-width:1; visibility:hidden; }
 .line { fill:none; stroke-width:2; stroke-linejoin:round; stroke-linecap:round; }
 .line.f1 { stroke:var(--f1); } .line.f2 { stroke:var(--f2); } .line.f3 { stroke:var(--f3); } .line.f4 { stroke:var(--f4); }
+.line.f5 { stroke:var(--f5); } .line.f6 { stroke:var(--f6); } .line.f7 { stroke:var(--f7); } .line.f8 { stroke:var(--f8); }
 /* Fans often run at the same speed. Dashes let the line underneath show. */
-.line.f2, .line.f4 { stroke-dasharray:6 6; stroke-linecap:butt; } .legend .f2, .legend .f4, #tip .f2, #tip .f4 { border-top-style:dashed; }
+.line.f2, .line.f4, .line.f6, .line.f8 { stroke-dasharray:6 6; stroke-linecap:butt; }
+.legend .f2, .legend .f4, .legend .f6, .legend .f8, #tip .f2, #tip .f4, #tip .f6, #tip .f8 { border-top-style:dashed; }
 text { fill:var(--soft); font-size:12px; } text.name { fill:var(--ink); }
 #tip { position:absolute; top:44px; pointer-events:none; background:var(--card); border:1px solid var(--rule); border-radius:6px; padding:6px 10px; font-size:13px; white-space:nowrap; box-shadow:0 2px 8px #0002; }
 #tip b { font-weight:600; }

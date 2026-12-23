@@ -38,6 +38,9 @@ namespace FanControl.DellWmiPlugin
         private HeatWatch _heat;
         private IReadOnlyList<int> _choices;
         private bool _heatFailed;
+        private bool _stuckTold;
+        private bool _aloneTold;
+        private int _choicesFrom;
         private double _heatSavedAt;
         private double _restUntil;
         private double? _slowSince;
@@ -487,12 +490,20 @@ namespace FanControl.DellWmiPlugin
                 return;
             try
             {
-                var plans = _hw.Fans.Select(f => _control.PlanFor(f)).ToList();
+                var fans = _hw.RealFans; // others say nothing about cooling
+                if (fans.Count != _choicesFrom)
+                    _choices = null;
+                _choicesFrom = fans.Count;
+                var plans = fans.Select(f => _control.PlanFor(f)).ToList();
                 _choices = _choices ?? plans.Select(p => p.Choices()).OrderByDescending(c => c.Count).First();
-                var air = _hw.Fans.Select((f, i) => plans[i].PercentOf(f.Rpm)).Where(p => p.HasValue).Select(p => p.Value / 100).ToList();
+                var air = fans.Select((f, i) => plans[i].PercentOf(f.Rpm)).Where(p => p.HasValue).Select(p => p.Value / 100).ToList();
                 double now = _clock();
                 _heat.Tick(now, _hw.CpuTemp.Value, air.Count > 0 ? air.Average() : (float?)null, _choices,
-                    percent => plans.Average(p => p.AirAt(percent)), Scanning ? null : _hw.Fans.Max(f => _control.RequestedFor(f)));
+                    percent => plans.Average(p => p.AirAt(percent)), Scanning ? null : fans.Max(f => _control.RequestedFor(f)), _hw.OtherParts.ToList());
+                if (_heat.Stuck && !_stuckTold)
+                    Tell("The processor's temperature sensor seems to be stuck at " + _hw.CpuTemp.Value + " °C: it stays there however hard the processor works. " +
+                        "Until it moves again, the autopilots ask for full speed.\n\nA curve of your own that uses this sensor can't react either, so better pick another temperature for it. Restarting the laptop often helps.");
+                _stuckTold |= _heat.Stuck;
                 if (now - _heatSavedAt >= HeatSaveSeconds)
                     SaveHeat();
             }
@@ -571,6 +582,10 @@ namespace FanControl.DellWmiPlugin
                 Tell("The BIOS does not take its fans back. To be safe, they run at full speed until it does. " +
                     "If they stay loud, restart the laptop, and please report this as an issue.");
             _strandedTold = _control.Stranded;
+            if (_control.LeftAlone && !_aloneTold)
+                Tell("This laptop's BIOS does not let go of its fans: it takes them back at once, whatever the plugin does. So it keeps them for now, and they run as they would without FanControl. " +
+                    "The plugin tries again every now and then.\n\nSome laptops have a BIOS setting for this, for example \"Fan Control Override\" or a thermal mode. Another program that controls the fans, such as Dell Power Manager, Alienware Command Center or a second Dell plugin, can also be the reason.");
+            _aloneTold |= _control.LeftAlone;
         }
 
         // ---- housekeeping --------------------------------------------------------

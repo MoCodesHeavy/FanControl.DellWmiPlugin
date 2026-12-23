@@ -108,6 +108,71 @@ namespace FanControl.DellWmiPlugin.Tests
             Assert.InRange(sim.Calls - calls, 300, 1000);
         }
 
+        // A real Latitude 5540 did this about 25 times an hour. Repeating things need not keep a BIOS from it.
+        [Theory]
+        [InlineData(144, false)]
+        [InlineData(144, true)]
+        [InlineData(75, false)]
+        public void Bios_that_grabs_the_fans_all_day_long_never_wins(int every, bool hidden)
+        {
+            var rig = Scanned(new SimLaptop());
+            rig.Sim.HidesTheft = hidden;
+            rig.Ask(100).Run(60);
+            int seconds = 0, slow = 0;
+            for (int t = 0; t < 4 * 3600; t += every)
+            {
+                rig.Sim.BiosInControl = true;
+                rig.Run(every, () => { seconds++; slow += rig.Sim.Rpm(0) < 6000 ? 1 : 0; });
+                Assert.False(rig.Control.LeftAlone);
+            }
+            Assert.InRange((double)slow / seconds, 0, hidden ? 0.6 : 0.4);
+            Assert.InRange(rig.Log.Count, 1, 6);
+        }
+
+        [Fact]
+        public void Repeating_ends_once_it_is_no_longer_needed()
+        {
+            var rig = Scanned(new SimLaptop());
+            rig.Sim.StealAfter = 5;
+            rig.Ask(100).Run(600);
+            Assert.NotEqual(0, WritesIn(rig, 60));
+            rig.Sim.StealAfter = null;
+            rig.Run(2 * 3600);
+            Assert.Equal(0, WritesIn(rig, 600));
+        }
+
+        [Fact]
+        public void Bios_that_needs_it_all_day_hardly_ever_gets_its_fans_back()
+        {
+            var rig = Scanned(new SimLaptop());
+            rig.Sim.StealAfter = 5;
+            rig.Ask(100).Run(600);
+            Assert.True(Speeds(rig, 8 * 3600).Count(rpm => rpm < 6000) < 0.01 * 8 * 3600);
+            Assert.InRange(rig.Log.Count, 1, 20);
+        }
+
+        private static int WritesIn(ControllerTests.Rig rig, int seconds)
+        {
+            int before = rig.Sim.Writes.Count;
+            rig.Run(seconds);
+            return rig.Sim.Writes.Count - before;
+        }
+
+        [Fact]
+        public void Fan_that_exists_only_on_paper_does_not_cost_the_others_their_control()
+        {
+            var sim = new SimLaptop { StageFromSpeed = true };
+            sim.DeadFans.Add(1);
+            sim.Step(60);
+            var rig = Scanned(sim).Ask(100).Run(1200);
+            int writes = sim.Writes.Count;
+            rig.Run(3600);
+            Assert.False(rig.Control.LeftAlone);
+            Assert.Equal(6600, sim.Rpm(0), 1.0);
+            Assert.Equal(writes, sim.Writes.Count);
+            Assert.InRange(rig.Log.Count, 1, 4);
+        }
+
         [Fact]
         public void Sleepy_night_with_one_theft_an_hour_is_nothing_special()
         {

@@ -19,12 +19,18 @@ namespace FanControl.DellWmiPlugin
         private const int BlindAfter = 5;
         private const float FirmEnough = 0.25f;     // doubt about degrees per watt, as a share of it
 
+        private const float PartWarm = 70, PartHot = 80, PartRise = 15, PartRamp = 15; // °C, for everything but the processor
+        private const double DoubtSeconds = 60, StuckSeconds = 300, StuckWatts = 10;
+
         private readonly IPowerMeter _meter;
         private readonly string _laptop;
         private double? _last;
         private float _lastTemp;
         private double _load, _calmLoad, _fastLoad, _trend, _strongest;
         private int _missing;
+        private float _sameTemp = float.NaN;
+        private double _sameSince, _leastLoad, _mostLoad;
+        private bool _doubtful;
 
         public readonly HeatModel Model;
         public readonly CoolingHealth Health;
@@ -53,7 +59,8 @@ namespace FanControl.DellWmiPlugin
         /// <param name="choices">Percentages that make a difference, slowest first.</param>
         /// <param name="airAt">The share of the fastest speed that a percentage gives.</param>
         /// <param name="asked">What the fans are asked for right now.</param>
-        public void Tick(double now, float? temp, float? air, IReadOnlyList<int> choices, Func<int, float> airAt, float? asked)
+        /// <param name="others">What else can get hot in there.</param>
+        public void Tick(double now, float? temp, float? air, IReadOnlyList<int> choices, Func<int, float> airAt, float? asked, IReadOnlyList<TempChannel> others = null)
         {
             Watts = _meter?.Read();
             if (temp == null)
@@ -65,6 +72,7 @@ namespace FanControl.DellWmiPlugin
                 return;
             }
             _missing = 0;
+            others = others ?? new TempChannel[0];
 
             double seconds = now - (_last ?? double.NegativeInfinity);
             bool gap = !(seconds > 0 && seconds <= LongestStep);
@@ -75,14 +83,47 @@ namespace FanControl.DellWmiPlugin
             _last = now;
             _lastTemp = temp.Value;
 
-            if (Watts != null && air != null)
+            NoteStuck(now, temp.Value, gap);
+            if (Watts != null && air != null && !_doubtful)
                 Model.Learn(now, temp.Value, Watts.Value, air.Value);
             bool knows = Watts != null && air != null && Model.Trusted;
             _strongest = Math.Max(Math.Max(LeastBurst, _fastLoad), gap ? _strongest : _strongest * Math.Exp(-seconds / BurstMemory));
             Forecast = knows ? Model.Walk(Model.Now.Value, (float)_fastLoad, air.Value, ForecastSeconds).Temp : temp;
 
+            if (Stuck)
+            {
+                foreach (var p in Pilots)
+                    p.FullSpeed();
+                return;
+            }
             foreach (var p in Pilots)
-                p.Tick(now, temp.Value, (float)_trend, knows ? (percent, calm) => Highest(airAt(percent), calm, p.Eager) : (Autopilot.Outlook)null, choices, asked != null && p.Percent != null && Math.Abs(asked.Value - p.Percent.Value) < 3);
+                p.Tick(now, temp.Value, (float)_trend, knows ? (percent, calm) => Highest(airAt(percent), calm, p.Eager) : (Autopilot.Outlook)null, choices, asked != null && p.Percent != null && Math.Abs(asked.Value - p.Percent.Value) < 3, warmer => NeededBy(others, warmer));
+        }
+
+        /// <summary>
+        /// A plain ramp, as nobody knows what these parts are and how much heat they make. What is always warm, such as some
+        /// chipsets, may be a little warmer before it counts.
+        /// </summary>
+        private static float NeededBy(IReadOnlyList<TempChannel> parts, float warmer) =>
+            parts.Count == 0 ? 0 : parts.Max(t => (t.Lasting.Value + warmer - Math.Max(PartWarm, Math.Min(PartHot, t.Coolest + PartRise))) / PartRamp * 100);
+
+        /// <summary>True while the temperature stays exactly the same although the power does not.</summary>
+        public bool Stuck { get; private set; }
+
+        private void NoteStuck(double now, float temp, bool gap)
+        {
+            if (gap || Watts == null || temp != _sameTemp)
+            {
+                _sameTemp = temp;
+                _sameSince = now;
+                _leastLoad = double.PositiveInfinity;
+                _mostLoad = double.NegativeInfinity;
+            }
+            _leastLoad = Math.Min(_leastLoad, _load);
+            _mostLoad = Math.Max(_mostLoad, _load);
+            bool odd = _mostLoad - _leastLoad > StuckWatts;
+            _doubtful = odd && now - _sameSince >= DoubtSeconds;
+            Stuck = odd && now - _sameSince >= StuckSeconds;
         }
 
         /// <summary>

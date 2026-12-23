@@ -114,7 +114,7 @@ namespace FanControl.DellWmiPlugin
                     trace = true;
                 else if (trace && (m = Regex.Match(line, @"^\[(.+)\]$")).Success)
                     step = m.Groups[1].Value;
-                else if (trace && (m = Regex.Match(line, @"^(\d{1,4}):((?: (?:\d{1,5}|\?)){1,4})$")).Success)
+                else if (trace && (m = Regex.Match(line, @"^(\d{1,4}):((?: (?:\d{1,5}|\?)){1,8})$")).Success)
                 {
                     scan.Trace.Add(new TracePoint
                     {
@@ -141,7 +141,7 @@ namespace FanControl.DellWmiPlugin
                     scan.SmoothTested = true;
                 else if (line == RepeatsLine)
                     scan.Repeats = true;
-                else if ((m = Regex.Match(line, @"^fan ([1-4])$")).Success && scan.Fans.All(f => f.Number != Int(m.Groups[1])))
+                else if ((m = Regex.Match(line, @"^fan ([1-8])$")).Success && scan.Fans.All(f => f.Number != Int(m.Groups[1])))
                     scan.Fans.Add(fan = new FanScan { Number = Int(m.Groups[1]) });
                 else if (fan != null && (m = Regex.Match(line, @"^bios control: (\S+)$")).Success)
                     fan.BiosRpm = OptionalRpm(m.Groups[1].Value);

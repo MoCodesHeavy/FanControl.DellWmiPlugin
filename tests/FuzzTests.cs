@@ -30,6 +30,7 @@ namespace FanControl.DellWmiPlugin.Tests
                 var scan = new ScanRig(sim).Finish();
                 sim.BiosStage = 9; // tells BIOS control apart from every stage
                 bool faulty = false;
+                double rescued = double.NegativeInfinity;
                 sim.Refuse = (eax, ebx) =>
                 {
                     if (!faulty || !(eax == DellSmm.SetFanState || eax == sim.Switch.On || eax == sim.Switch.Off))
@@ -48,6 +49,8 @@ namespace FanControl.DellWmiPlugin.Tests
                     {
                         sim.Step(1);
                         Try(() => { hw.Poll(); control.Tick(sim.Time); });
+                        if (control.Rescuing)
+                            rescued = sim.Time;
                     }
                 }
 
@@ -76,6 +79,8 @@ namespace FanControl.DellWmiPlugin.Tests
                     }
                     faulty = false;
                     Run(120);
+                    if (sim.Time - rescued < 15)
+                        Run(20); // the BIOS has just been asked whether it can do better
 
                     string context = "seed " + seed + ": " + string.Join(" ", events.Skip(Math.Max(0, events.Count - 14)));
                     var asked = hw.Fans.Select(control.RequestedFor).ToList();
