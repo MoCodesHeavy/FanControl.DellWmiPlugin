@@ -73,7 +73,7 @@ namespace FanControl.DellWmiPlugin
             {
                 if (line.Trim() == "told: yes")
                     health.Told = true;
-                var part = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                var part = line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
                 DateTime day;
                 float value;
                 if (part.Length == 2 && part[0] == "best:" && float.TryParse(part[1], NumberStyles.Float, CultureInfo.InvariantCulture, out value) && value > 0 && value < 100)

@@ -102,7 +102,8 @@ namespace FanControl.DellWmiPlugin
             try
             {
                 step = File.ReadAllText(RunningFile);
-                File.Move(RunningFile, InterruptedFile, true);
+                File.Delete(InterruptedFile);
+                File.Move(RunningFile, InterruptedFile);
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { }
             return step.Length > 0 ? step : "unknown step";

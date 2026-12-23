@@ -40,7 +40,7 @@ namespace FanControl.DellWmiPlugin.Tests
             public void Dispose() { }
         }
 
-        public readonly string Folder = Directory.CreateTempSubdirectory("dellwmi").FullName;
+        public readonly string Folder = TempFolder.New();
         public readonly List<string> Lines = new List<string>();
         public readonly List<string> Dialogs = new List<string>();
         public List<IPluginControlSensor> ControlSensors { get; } = new List<IPluginControlSensor>();

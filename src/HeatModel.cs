@@ -250,7 +250,7 @@ namespace FanControl.DellWmiPlugin
             }
 
             var doubt = curve == null ? null : Invert(curve);
-            if (doubt == null || p.Any(v => !double.IsFinite(v)))
+            if (doubt == null || p.Any(v => !IsFinite(v)))
                 return;
             _mean = p.Take(Count).ToArray();
             for (int j = 0; j < Count; j++)
@@ -280,6 +280,8 @@ namespace FanControl.DellWmiPlugin
                     cost += (p[j] - old[j]) * pull[j, k] * (p[k] - old[k]);
             return cost;
         }
+
+        private static bool IsFinite(double v) => !double.IsNaN(v) && !double.IsInfinity(v);
 
         private static double[,] Diagonal(double[] doubt)
         {
@@ -343,10 +345,10 @@ namespace FanControl.DellWmiPlugin
         {
             var model = new HeatModel();
             var v = new List<double>();
-            foreach (var part in (line ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            foreach (var part in (line ?? "").Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
             {
                 double number;
-                if (!double.TryParse(part, NumberStyles.Float, CultureInfo.InvariantCulture, out number) || !double.IsFinite(number))
+                if (!double.TryParse(part, NumberStyles.Float, CultureInfo.InvariantCulture, out number) || !IsFinite(number))
                     return model;
                 v.Add(number);
             }

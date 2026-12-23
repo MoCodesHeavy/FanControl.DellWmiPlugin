@@ -1,7 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <!-- FanControl comes in two editions, .NET 10 and .NET 4.8. This runs in both. -->
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
     <AssemblyName>FanControl.DellWmiPlugin</AssemblyName>
     <RootNamespace>FanControl.DellWmiPlugin</RootNamespace>
     <Nullable>disable</Nullable>
@@ -17,11 +19,9 @@
       <HintPath>..\lib\FanControl.Plugins.dll</HintPath>
       <Private>false</Private>
     </Reference>
-    <!-- System.Management also ships with FanControl; referenced for compilation only. -->
-    <Reference Include="System.Management">
-      <HintPath>..\lib\System.Management.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
+    <!-- Both editions have their own System.Management at run time; referenced for compilation only. It has to be this
+         old one: .NET 4.8 only accepts exactly its own version, 4.0.0.0, while .NET 10 accepts anything up to its own. -->
+    <PackageReference Include="System.Management" Version="4.5.0" ExcludeAssets="runtime" PrivateAssets="all" />
   </ItemGroup>
 
 </Project>

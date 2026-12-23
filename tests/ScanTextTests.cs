@@ -111,7 +111,7 @@ namespace FanControl.DellWmiPlugin.Tests
 
     public sealed class ScanStoreTests : IDisposable
     {
-        private readonly string _folder = Directory.CreateTempSubdirectory("dellwmi").FullName;
+        private readonly string _folder = TempFolder.New();
         private ScanStore Store => new ScanStore(_folder);
         public void Dispose() => Directory.Delete(_folder, true);
 

@@ -357,7 +357,7 @@ namespace FanControl.DellWmiPlugin.Tests
                 
                 Days(d, 15, day => 1, day => 21);
                 Days(d, 15, day => 0.55, day => 21);
-                _output.WriteLine("DUST again " + string.Join(" ", File.ReadAllLines(Path.Combine(d.Folder, "DellWmi.heat.txt")).Where(l => l.StartsWith("day")).TakeLast(30).Select(l => l.Split(' ')[2])));
+                _output.WriteLine("DUST again " + string.Join(" ", File.ReadAllLines(Path.Combine(d.Folder, "DellWmi.heat.txt")).Where(l => l.StartsWith("day")).Reverse().Take(30).Reverse().Select(l => l.Split(' ')[2])));
                 Assert.Equal(2, d.Dialogs.Count);
             }
         }

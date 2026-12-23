@@ -31,7 +31,7 @@ namespace FanControl.DellWmiPlugin.Tests
             public List<IPluginSensor> TempSensors { get; } = new List<IPluginSensor>();
         }
 
-        private readonly string _folder = Directory.CreateTempSubdirectory("dellwmi").FullName;
+        private readonly string _folder = TempFolder.New();
         private readonly Host _host = new Host();
         private SimLaptop _sim = new SimLaptop();
         private DellWmiPlugin _plugin;
