@@ -34,6 +34,8 @@ namespace FanControl.DellWmiPlugin
         private string _message;
         private bool _marked;
         private bool _strandedTold;
+        private bool _smooth;
+        private bool _taken;
 
         public DellWmiPlugin() : this(null, null) { }
 
@@ -63,11 +65,7 @@ namespace FanControl.DellWmiPlugin
                 {
                     _smm = _openSmm();
                     if (!VerifySignature(_smm))
-                    {
-                        Log("Dell SMM signature not returned over WMI; plugin disabled.");
-                        CloseSmm();
-                        return;
-                    }
+                        throw new NotSupportedException("Dell SMM signature not returned over WMI.");
 
                     _machine = _identify();
                     _hw = new FanHardware(_smm, BiosSwitch.For(_machine.Model));
@@ -84,6 +82,12 @@ namespace FanControl.DellWmiPlugin
                 {
                     Log("Initialize failed: " + ex.Message);
                     CloseSmm();
+                    // Without a word, all the user would see is that there are no fans.
+                    if (ex is NotSupportedException)
+                        Tell("This laptop does not have the Dell interface that this plugin needs, so it can't read or control the fans here.\n\n" +
+                            "To stop this message, close FanControl and delete the plugin's folder:\n" + _store.Folder);
+                    else if (ex is UnauthorizedAccessException)
+                        Tell("The Dell WMI plugin can't reach the fans without administrator rights. Please run FanControl as administrator.");
                 }
             }
         }
@@ -107,7 +111,10 @@ namespace FanControl.DellWmiPlugin
             lock (_lock)
             {
                 if (_hw == null)
+                {
+                    ShowMessage();
                     return;
+                }
                 try
                 {
                     _hw.Poll();
@@ -116,6 +123,7 @@ namespace FanControl.DellWmiPlugin
                     if (!Scanning)
                         _control.Tick(_clock());
                     ClearMarker();
+                    NoteWhoHasTheFans();
                     ReportStranded();
                     ShowMessage();
                 }
@@ -148,6 +156,14 @@ namespace FanControl.DellWmiPlugin
         {
             _scanner = null;
             _marked = false;
+            _smooth = _store.SmoothWanted;
+            _taken = _store.WasTaken;
+            if (_taken)
+            {
+                // They may be off, with nobody watching the temperature.
+                _hw.RecoverFromCrash();
+                Log("FanControl did not close properly last time. " + (_hw.WithBios ? "The fans are back under BIOS control." : "The BIOS does not take its fans back yet; trying on."));
+            }
             string step = _store.TakeInterruptedStep();
             if (step != null)
             {
@@ -163,11 +179,21 @@ namespace FanControl.DellWmiPlugin
             if (problem != null)
                 Log("Ignoring the saved fan scan: " + problem + ".");
             UsePlansFrom(scan);
+            if (_hw.Fans.Count == 0)
+            {
+                Log("The BIOS reports no fans, so there is nothing to control. The temperatures can still be used.");
+                return;
+            }
+            if (_smooth && scan != null && scan.SwitchAccepted && !scan.SmoothTested)
+            {
+                Log("Smooth speeds are wanted, but the saved fan scan did not test them.");
+                scan = null; // its plans stay in use until there is a new one
+            }
 
             if (scan == null && (step != null || _store.WasInterrupted))
                 Log("No fan scan, because an earlier one was cut off. Delete " + _store.InterruptedFile + " to allow it.");
             else if (scan == null)
-                _scanner = new FanScanner(_hw, LetGoForScan, Mark, Log);
+                _scanner = new FanScanner(_hw, LetGoForScan, Mark, Log, _smooth);
         }
 
         /// <summary>A FanControl that was killed earlier may have left the fans at a stage, so the BIOS is told either way.</summary>
@@ -217,13 +243,14 @@ namespace FanControl.DellWmiPlugin
             else
                 Tell("Your fans have been measured. Curves now work like this:\n\n" +
                     string.Join("\n", _hw.Fans.Select(f => "Fan " + (f.Index + 1) + ": " + _control.PlanFor(f).Describe())) +
+                    (_smooth && !_hw.Fans.Any(f => _control.PlanFor(f).Levels.Any(l => l.Smooth)) ? "\n\nSmooth speeds do not work on this laptop, so the fans keep to their stages. The report says why." : "") +
                     "\n\nIf you already had a curve, please check that it still does what you want.\n\n" + where);
         }
 
         private void UsePlansFrom(ScanResult scan)
         {
             var old = _control;
-            _control = new FanController(_hw, scan, Log);
+            _control = new FanController(_hw, scan, Log, _smooth);
             if (old != null)
                 foreach (var fan in _hw.Fans)
                     _control.Request(fan, old.RequestedFor(fan));
@@ -248,6 +275,14 @@ namespace FanControl.DellWmiPlugin
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { /* locked; next time */ }
         }
 
+        /// <summary>A scan has its own marker; this one is for the hours and days in which a curve has the fans.</summary>
+        private void NoteWhoHasTheFans()
+        {
+            bool taken = !Scanning && !_hw.WithBios;
+            if (taken != _taken)
+                _store.NoteTaken(_taken = taken);
+        }
+
         private void StopScan(string reason)
         {
             _scanner?.Stop(reason);
@@ -267,6 +302,7 @@ namespace FanControl.DellWmiPlugin
                 try
                 {
                     _control.Apply(_clock());
+                    NoteWhoHasTheFans();
                 }
                 catch (Exception ex)
                 {
@@ -295,6 +331,7 @@ namespace FanControl.DellWmiPlugin
                 catch (Exception ex) { Log("Setting full speed failed: " + ex.Message); }
             }
             ClearMarker();
+            NoteWhoHasTheFans();
         }
 
         private void ReportStranded()

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace FanControl.DellWmiPlugin
 {
@@ -44,6 +45,27 @@ namespace FanControl.DellWmiPlugin
             rpm >= low + 0.15f * (high - low) && rpm <= high - 0.15f * (high - low);
     }
 
+    /// <summary>One try at keeping a fan between two stages with <see cref="SpeedGlide"/>.</summary>
+    internal sealed class GlideScan
+    {
+        private const float MaxError = 0.05f;
+        private const float MaxSwing = 0.15f;
+        private const float MaxMotion = 0.1f; // of the speed, per second; a quicker fan gets away between two updates
+
+        public int Low;
+        public int High;
+        public float Aimed;
+        /// <summary>Average, lowest and highest speed once it had settled in; null if it never got that far.</summary>
+        public float? Average;
+        public float? Lowest;
+        public float? Highest;
+        /// <summary>Null if the fan did not even move from one stage to the other as it should.</summary>
+        public FanMotion Motion;
+
+        public bool Followed => Motion != null && Average.HasValue && Math.Abs(Average.Value - Aimed) <= MaxError * Aimed;
+        public bool Works => Followed && Highest - Lowest <= MaxSwing * Aimed && Math.Max(Motion.Up, Motion.Down) <= MaxMotion * Aimed;
+    }
+
     /// <summary>Everything measured on one fan. Verdicts are derived, never stored.</summary>
     internal sealed class FanScan
     {
@@ -58,6 +80,12 @@ namespace FanControl.DellWmiPlugin
         public readonly List<StageScan> Stages = new List<StageScan>();
         /// <summary>Tries at holding a speed between two stages, in order. The scan stops at the first that works.</summary>
         public readonly List<BetweenScan> Holds = new List<BetweenScan>();
+        /// <summary>Tries at gliding between two stages, if the user wanted smooth speeds.</summary>
+        public readonly List<GlideScan> Glides = new List<GlideScan>();
+
+        /// <summary>The gaps between stages in which every try at gliding worked, and how the fan moves there.</summary>
+        public IEnumerable<(int Low, int High, FanMotion Motion)> SmoothGaps() =>
+            Glides.GroupBy(g => (g.Low, g.High)).Where(gap => gap.All(g => g.Works)).Select(gap => (gap.Key.Low, gap.Key.High, gap.First().Motion));
 
         public StageScan Stage(int number) => Stages.Find(s => s.Stage == number);
 
@@ -118,6 +146,8 @@ namespace FanControl.DellWmiPlugin
         public string Date = "";
         public string Switch = "";
         public bool SwitchAccepted;
+        /// <summary>True if smooth speeds were wanted, so that every wide gap between stages was tried.</summary>
+        public bool SmoothTested;
         public readonly List<FanScan> Fans = new List<FanScan>();
         public readonly List<TracePoint> Trace = new List<TracePoint>();
     }

@@ -21,11 +21,19 @@ namespace FanControl.DellWmiPlugin
         public float HighRpm;
         public float Aim;
         public int BiosSeconds;
+
+        /// <summary>True for a range of speeds between two stages, kept by <see cref="SpeedGlide"/>. Rpm is its middle.</summary>
+        public bool Smooth;
+        public float MinRpm;
+        public float MaxRpm;
+        public FanMotion Motion;
     }
 
     /// <summary>The speeds of one fan, slowest first, and which curve percentage gives which.</summary>
     internal sealed class LevelPlan
     {
+        private const float EdgeShare = 0.1f;
+
         public readonly IReadOnlyList<FanLevel> Levels;
         /// <summary>Limits[i] is the highest percentage that still gives Levels[i]; one shorter than Levels.</summary>
         public readonly IReadOnlyList<float> Limits;
@@ -33,7 +41,7 @@ namespace FanControl.DellWmiPlugin
         private LevelPlan(List<FanLevel> levels, List<float> limits = null)
         {
             Levels = levels;
-            Limits = limits ?? levels.Zip(levels.Skip(1), (a, b) => (a.Rpm + b.Rpm) / 2 / levels[levels.Count - 1].Rpm * 100).ToList();
+            Limits = limits ?? levels.Zip(levels.Skip(1), (a, b) => (a.Smooth ? a.MaxRpm : b.Smooth ? b.MinRpm : (a.Rpm + b.Rpm) / 2) / levels[levels.Count - 1].Rpm * 100).ToList();
         }
 
         public FanLevel Top => Levels[Levels.Count - 1];
@@ -46,8 +54,11 @@ namespace FanControl.DellWmiPlugin
             return Levels[i];
         }
 
+        /// <summary>The speed a percentage asks of a smooth level.</summary>
+        public float AimFor(float percent, FanLevel level) => Math.Max(level.MinRpm, Math.Min(level.MaxRpm, percent / 100 * Top.Rpm));
+
         /// <summary>The next faster level that is a real stage.</summary>
-        public FanLevel StageAbove(FanLevel level) => Levels.FirstOrDefault(l => !l.Held && l.Rpm > level.Rpm) ?? Top;
+        public FanLevel StageAbove(FanLevel level) => Levels.FirstOrDefault(l => !l.Held && !l.Smooth && l.Rpm > level.Rpm) ?? Top;
 
         /// <summary>Which percentages give which level: from, to, level.</summary>
         public IEnumerable<(float From, float To, FanLevel Level)> Ranges() =>
@@ -58,8 +69,11 @@ namespace FanControl.DellWmiPlugin
         {
             var parts = Ranges().Select(r =>
             {
-                string speed = r.Level.Rpm < 1 ? "off" : (r.Level.Held ? "about " : "") + (Math.Round(r.Level.Rpm / 50) * 50).ToString("0", CultureInfo.InvariantCulture) + " RPM";
+                Func<float, string> rpm = v => (Math.Round(v / 50) * 50).ToString("0", CultureInfo.InvariantCulture) + " RPM";
                 string to = Math.Round(r.To).ToString("0", CultureInfo.InvariantCulture) + "%";
+                if (r.Level.Smooth)
+                    return "smoothly up to " + rpm(r.Level.MaxRpm) + " at " + to;
+                string speed = r.Level.Rpm < 1 ? "off" : (r.Level.Held ? "about " : "") + rpm(r.Level.Rpm);
                 return r.To >= 100 ? speed + " above" : r.From <= 0 ? speed + " below " + to : speed + " to " + to;
             });
             return string.Join(", ", parts);
@@ -77,7 +91,8 @@ namespace FanControl.DellWmiPlugin
         }
 
         /// <summary>The plan a scan supports, or null if the fan did not follow the stages.</summary>
-        public static LevelPlan From(FanScan scan)
+        /// <param name="smooth">False leaves out smooth levels, for a user who no longer wants them.</param>
+        public static LevelPlan From(FanScan scan, bool smooth = true)
         {
             var verdicts = scan.Verdicts();
             var levels = scan.Stages.Where((s, i) => verdicts[i] == Verdict.Level)
@@ -99,6 +114,26 @@ namespace FanControl.DellWmiPlugin
                     HighRpm = scan.Stage(between.High).Measured.Value,
                     Aim = between.Aimed,
                     BiosSeconds = between.BiosSeconds,
+                });
+            }
+            foreach (var (lowStage, highStage, motion) in scan.SmoothGaps().Where(g => smooth))
+            {
+                // Close to a stage, the stage itself does the same without any switching.
+                int i = levels.FindIndex(l => l.Stage == lowStage && !l.Held);
+                if (i < 1 || i + 1 >= levels.Count || levels[i + 1].Stage != highStage || levels[i + 1].Held)
+                    continue;
+                float low = levels[i].Rpm, gap = levels[i + 1].Rpm - low;
+                levels.Insert(i + 1, new FanLevel
+                {
+                    Smooth = true,
+                    Stage = lowStage,
+                    HighStage = highStage,
+                    LowRpm = low,
+                    HighRpm = low + gap,
+                    Rpm = low + gap / 2,
+                    MinRpm = low + EdgeShare * gap,
+                    MaxRpm = low + (1 - EdgeShare) * gap,
+                    Motion = motion,
                 });
             }
             return new LevelPlan(levels.OrderBy(l => l.Rpm).ToList());

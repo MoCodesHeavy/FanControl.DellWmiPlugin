@@ -28,6 +28,7 @@ namespace FanControl.DellWmiPlugin
         private readonly Func<bool> _letGo;
         private readonly Action<string> _checkpoint;
         private readonly Action<string> _log;
+        private readonly bool _smooth;
 
         private IEnumerator<bool> _steps;
         private List<TempChannel> _guarded;
@@ -48,8 +49,10 @@ namespace FanControl.DellWmiPlugin
         /// Called with the name of each step before it is taken. When the scan has ended, the BIOS normally has its fans
         /// back, but see <see cref="FanHardware.WithBios"/>: the caller has to keep trying if it hasn't.
         /// </param>
-        public FanScanner(FanHardware hw, Func<bool> letGo, Action<string> checkpoint, Action<string> log)
+        /// <param name="smooth">Also try to glide between the stages; see <see cref="SpeedGlide"/>.</param>
+        public FanScanner(FanHardware hw, Func<bool> letGo, Action<string> checkpoint, Action<string> log, bool smooth = false)
         {
+            _smooth = smooth;
             _hw = hw;
             _letGo = letGo;
             _checkpoint = checkpoint;
@@ -199,6 +202,25 @@ namespace FanControl.DellWmiPlugin
                 }
             }
 
+            if (_smooth)
+            {
+                Result.SmoothTested = true;
+                var tests = fans.Select(f => Glides(f, scanOf(f)).GetEnumerator()).ToList();
+                if (tests.Count(t => t.MoveNext()) > 0)
+                {
+                    // All fans at once: unlike the BIOS switch, a stage concerns only one fan.
+                    do
+                    {
+                        yield return true;
+                        tests.RemoveAll(t => !t.MoveNext());
+                    }
+                    while (tests.Count > 0);
+                }
+                // Gliding gives every speed in the gap, so one more level in it would add nothing.
+                if (Result.Fans.Any(f => f.SmoothGaps().Any()))
+                    yield break;
+            }
+
             foreach (int biosSeconds in new[] { 0, 1 })
             {
                 var targets = GapTargets(scanOf);
@@ -225,6 +247,28 @@ namespace FanControl.DellWmiPlugin
             }
         }
 
+        /// <summary>Tries every wide gap of one fan, fastest first because that is where the fan is by now.</summary>
+        private IEnumerable<bool> Glides(FanChannel fan, FanScan scan)
+        {
+            var gaps = WideGaps(LevelPlan.From(scan));
+            if (gaps.Count > 0)
+                Step("Gliding between stages");
+            foreach (var gap in gaps.OrderByDescending(g => g.Low.Rpm))
+                foreach (var step in GlideTest.Run(_hw, fan, gap.Low, gap.High, scan, () => _now))
+                    yield return step;
+            if (scan.Stage(1)?.Measured != null)
+                _hw.SetStage(fan, 1); // quiet while the others are still at it
+        }
+
+        /// <summary>Neighbouring stages far enough apart for a speed in between to be worth having.</summary>
+        internal static List<(FanLevel Low, FanLevel High)> WideGaps(LevelPlan plan)
+        {
+            if (plan == null)
+                return new List<(FanLevel, FanLevel)>();
+            return plan.Levels.Skip(1).Zip(plan.Levels.Skip(2), (low, high) => (Low: low, High: high))
+                .Where(g => g.High.Rpm - g.Low.Rpm >= MinGapRpm && g.High.Rpm >= MinGapRatio * g.Low.Rpm).ToList();
+        }
+
         /// <summary>One refusal may be a hiccup, and the result of the scan is kept for good.</summary>
         private static bool Insist(Func<bool> command) => command() || command() || command();
 
@@ -241,21 +285,16 @@ namespace FanControl.DellWmiPlugin
             var targets = new List<SpeedHold.Target>();
             foreach (var fan in _hw.Fans)
             {
-                var plan = LevelPlan.From(scanOf(fan));
-                if (plan == null)
-                    continue;
-                var gap = plan.Levels.Skip(1).Zip(plan.Levels.Skip(2), (low, high) => new { low, high })
-                    .Where(g => g.high.Rpm - g.low.Rpm >= MinGapRpm && g.high.Rpm >= MinGapRatio * g.low.Rpm)
-                    .OrderByDescending(g => g.high.Rpm - g.low.Rpm).FirstOrDefault();
-                if (gap == null)
+                var (low, high) = WideGaps(LevelPlan.From(scanOf(fan))).OrderByDescending(g => g.High.Rpm - g.Low.Rpm).FirstOrDefault();
+                if (low == null)
                     continue;
 
-                float aim = (gap.low.Rpm + gap.high.Rpm) / 2;
+                float aim = (low.Rpm + high.Rpm) / 2;
                 float? bios = scanOf(fan).BiosRpm;
                 // Aim away from the BIOS's own speed, or holding could not be told apart from the BIOS steering.
                 if (bios.HasValue && Math.Abs(bios.Value - aim) < 0.12f * aim)
-                    aim = gap.low.Rpm + (bios.Value > aim ? 0.35f : 0.65f) * (gap.high.Rpm - gap.low.Rpm);
-                targets.Add(new SpeedHold.Target { Fan = fan, LowStage = gap.low.Stage, HighStage = gap.high.Stage, LowRpm = gap.low.Rpm, HighRpm = gap.high.Rpm, Aim = (float)Math.Round(aim) });
+                    aim = low.Rpm + (bios.Value > aim ? 0.35f : 0.65f) * (high.Rpm - low.Rpm);
+                targets.Add(new SpeedHold.Target { Fan = fan, LowStage = low.Stage, HighStage = high.Stage, LowRpm = low.Rpm, HighRpm = high.Rpm, Aim = (float)Math.Round(aim) });
             }
             return targets;
         }

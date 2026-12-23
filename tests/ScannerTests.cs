@@ -14,11 +14,11 @@ namespace FanControl.DellWmiPlugin.Tests
         public readonly List<string> Checkpoints = new List<string>();
         public readonly List<string> Log = new List<string>();
 
-        public ScanRig(SimLaptop sim)
+        public ScanRig(SimLaptop sim, bool smooth = false)
         {
             Sim = sim;
             Hw = new FanHardware(sim, sim.Switch);
-            Scanner = new FanScanner(Hw, () => true, Checkpoints.Add, Log.Add);
+            Scanner = new FanScanner(Hw, () => true, Checkpoints.Add, Log.Add, smooth);
         }
 
         public ScanState Tick(double seconds = 1)
@@ -28,7 +28,7 @@ namespace FanControl.DellWmiPlugin.Tests
             return Scanner.Tick(Sim.Time);
         }
 
-        public ScanRig RunUntil(Func<bool> done, int limit = 400)
+        public ScanRig RunUntil(Func<bool> done, int limit = 600)
         {
             for (int i = 0; i < limit && !done(); i++)
                 Tick();

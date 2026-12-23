@@ -18,7 +18,7 @@ namespace FanControl.DellWmiPlugin
 
         public static string Write(ScanResult scan)
         {
-            var plans = scan.Fans.Select(LevelPlan.From).ToList();
+            var plans = scan.Fans.Select(f => LevelPlan.From(f)).ToList();
             string text = ScanText.Write(scan);
             string laptop = scan.Model.Length == 0 ? "This laptop" : scan.Model.StartsWith("Dell", StringComparison.OrdinalIgnoreCase) ? scan.Model : "Dell " + scan.Model;
 
@@ -27,6 +27,7 @@ namespace FanControl.DellWmiPlugin
                 .Replace("{{sub}}", E("BIOS " + scan.Bios + ", scanned " + scan.Date + " by Dell WMI plugin " + scan.Plugin))
                 .Replace("{{headline}}", E(Headline(scan, plans)))
                 .Replace("{{ranges}}", Ranges(scan, plans))
+                .Replace("{{smooth}}", scan.SwitchAccepted && !scan.SmoothTested && plans.Any(p => FanScanner.WideGaps(p).Count > 0) ? HowToGetSmoothSpeeds : "")
                 .Replace("{{chart}}", Chart(scan))
                 .Replace("{{stages}}", Stages(scan))
                 .Replace("{{share}}", E(IssueLink(scan, text)))
@@ -40,9 +41,11 @@ namespace FanControl.DellWmiPlugin
             var best = plans.Where(p => p != null).OrderByDescending(p => p.Levels.Count).FirstOrDefault();
             if (best == null)
                 return "The fans did not follow the stages, so the plugin keeps to its standard settings.";
-            int stages = best.Levels.Count(l => !l.Held) - 1;
+            int stages = best.Levels.Count(l => !l.Held && !l.Smooth) - 1;
+            int gaps = best.Levels.Count(l => l.Smooth);
             return (scan.Fans.Count == 1 ? "Your fan has " : "Your fans have ") + stages + " speeds" +
-                (best.Levels.Any(l => l.Held) ? ", and can hold one more in between." : ".") +
+                (gaps > 0 ? (scan.Fans.Count == 1 ? ", and runs" : ", and run") + " smoothly at " + (gaps == stages - 1 ? "nearly any speed in between." : "many speeds in between.")
+                    : best.Levels.Any(l => l.Held) ? ", and can hold one more in between." : ".") +
                 (plans.Contains(null) ? " One fan did not follow the stages." : "");
         }
 
@@ -68,8 +71,9 @@ namespace FanControl.DellWmiPlugin
                 {
                     sb.Append("<tr><td>").Append(r.From <= 0 ? "Up to " + N(r.To) + "%" : r.To >= 100 ? "Above " + N(r.From) + "%" : N(r.From) + "% to " + N(r.To) + "%")
                         .Append("</td><td>").Append(r.Level.Rpm < 1 ? "Off" : Speed(r.Level) + " RPM")
-                        .Append("</td><td>").Append(N(plan.PercentOf(r.Level.Rpm) ?? 0)).Append("%</td><td>")
-                        .Append(r.Level.Held ? "Held between stages " + r.Level.Stage + " and " + r.Level.HighStage : "Stage " + r.Level.Stage).Append("</td></tr>");
+                        .Append("</td><td>").Append(r.Level.Smooth ? "Any value" : N(plan.PercentOf(r.Level.Rpm) ?? 0) + "%").Append("</td><td>")
+                        .Append(r.Level.Smooth ? "Follows the curve (stages " + r.Level.Stage + " and " + r.Level.HighStage + ")"
+                            : r.Level.Held ? "Held between stages " + r.Level.Stage + " and " + r.Level.HighStage : "Stage " + r.Level.Stage).Append("</td></tr>");
                 }
                 sb.Append("</tbody></table>");
             }
@@ -95,6 +99,8 @@ namespace FanControl.DellWmiPlugin
                     row(fan.Stages[i].Stage.ToString(Inv), fan.Stages[i].Listed, fan.Stages[i].Measured, followed || verdicts[i] != Verdict.Level ? Explain(verdicts[i], fan.Stages[i], fan) : "The other stages gave no other speed, not used");
                 foreach (var hold in fan.Holds)
                     row(hold.Low + " to " + hold.High, null, hold.Held, Explain(hold, fan));
+                foreach (var glide in fan.Glides)
+                    row(glide.Low + " to " + glide.High, null, glide.Average, Explain(glide));
             }
             return sb.Append("</tbody></table>").ToString();
         }
@@ -122,6 +128,14 @@ namespace FanControl.DellWmiPlugin
                 case Verdict.HandsBack: return "Aimed for " + Rpm(between.Aimed) + ", but the BIOS kept steering, not used";
                 default: return "Aimed for " + Rpm(between.Aimed) + ", but the fan went back to a stage, not used";
             }
+        }
+
+        private static string Explain(GlideScan glide)
+        {
+            string aimed = "Switched gently between the stages, aiming for " + Rpm(glide.Aimed);
+            if (glide.Works)
+                return aimed + ": the fan stayed between " + Rpm(glide.Lowest) + " and " + Rpm(glide.Highest);
+            return aimed + (glide.Followed ? ", but the fan ran too unevenly, from " + Rpm(glide.Lowest) + " to " + Rpm(glide.Highest) + ", not used" : ", but the fan did not follow, not used");
         }
 
         private static string Chart(ScanResult scan)
@@ -190,7 +204,7 @@ namespace FanControl.DellWmiPlugin
         private static string Short(string step)
         {
             string last = step.Split(',').Last().Trim();
-            return last.StartsWith("Holding") ? "Hold" : last.StartsWith("Back to stage") ? "Stage" + last.Substring("Back to stage".Length)
+            return last.StartsWith("Holding") ? "Hold" : last.StartsWith("Gliding") ? "Glide" : last.StartsWith("Back to stage") ? "Stage" + last.Substring("Back to stage".Length)
                 : last == "Taking control" ? "No stage" : last == "BIOS control" ? "BIOS" : last;
         }
 
@@ -200,11 +214,16 @@ namespace FanControl.DellWmiPlugin
             return link(text).Length <= LongestUrl ? link(text) : link(ScanText.Write(scan, trace: false));
         }
 
-        private static string Speed(FanLevel level) => level.Rpm < 1 ? "Off" : (Math.Round(level.Rpm / 50) * 50).ToString("N0", Inv);
+        private static string Speed(FanLevel level) => level.Smooth ? Speed(level.MinRpm) + " to " + Speed(level.MaxRpm) : level.Rpm < 1 ? "Off" : Speed(level.Rpm);
+        private static string Speed(float rpm) => (Math.Round(rpm / 50) * 50).ToString("N0", Inv);
         private static string Rpm(float? rpm) => rpm.HasValue ? rpm.Value.ToString("N0", Inv) : "–";
         private static string N(float value) => Math.Round(value).ToString("0", Inv);
         private static string N1(double value) => value.ToString("0.#", Inv);
         private static string E(string s) => WebUtility.HtmlEncode(s);
+
+        private const string HowToGetSmoothSpeeds = "<h3>Want the speeds in between?</h3><p>The plugin can try <b>smooth speeds</b>: it switches gently between two stages, so that the fan stays at a speed in between. " +
+            "This is new, so it is off until you ask for it. Create an empty file named <code>" + ScanStore.SmoothFileName + "</code> next to the plugin's DLL and restart FanControl. " +
+            "It then scans the fans again and only uses smooth speeds if they work on this laptop. To go back, delete the file and restart FanControl.</p>";
 
         private const string Page = """
 <!DOCTYPE html>
@@ -270,6 +289,7 @@ summary { cursor:pointer; }
 <h2>What your curve percentages do</h2>
 <p class="note">The fan runs at the nearest speed it has. Put flat parts of a curve at the "aim for" value, well inside a range, so small temperature changes don't switch speeds.</p>
 <div class="scroll">{{ranges}}</div>
+{{smooth}}
 </section>
 <section>
 <h2>What happened during the scan</h2>

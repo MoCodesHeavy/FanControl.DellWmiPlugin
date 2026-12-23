@@ -14,13 +14,13 @@ namespace FanControl.DellWmiPlugin.Tests
             public readonly FanController Control;
             public readonly List<string> Log = new List<string>();
 
-            public Rig(SimLaptop sim, bool scan = true)
+            public Rig(SimLaptop sim, bool scan = true, bool smooth = false)
             {
                 Sim = sim;
                 ScanResult result = null;
                 if (scan)
                 {
-                    result = new ScanRig(sim).Finish();
+                    result = new ScanRig(sim, smooth).Finish();
                     sim.Writes.Clear();
                 }
                 Hw = new FanHardware(sim, sim.Switch);

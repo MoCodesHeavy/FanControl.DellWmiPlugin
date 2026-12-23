@@ -25,17 +25,30 @@ namespace FanControl.DellWmiPlugin
         private readonly object _lock = new object();
         private ManagementObject _instance;
 
+        /// <exception cref="NotSupportedException">This machine does not have the interface.</exception>
+        /// <exception cref="UnauthorizedAccessException">It may, but only an administrator can use it.</exception>
         public static DellSmm Open()
         {
-            var scope = new ManagementScope(Namespace);
-            scope.Connect();
-            using (var searcher = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT * FROM " + ClassName)))
-            using (var results = searcher.Get())
+            try
             {
-                foreach (ManagementObject mo in results)
-                    return new DellSmm { _instance = mo };
+                var scope = new ManagementScope(Namespace);
+                scope.Connect();
+                using (var searcher = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT * FROM " + ClassName)))
+                using (var results = searcher.Get())
+                {
+                    foreach (ManagementObject mo in results)
+                        return new DellSmm { _instance = mo };
+                }
             }
-            throw new InvalidOperationException("No " + ClassName + " instance found in " + Namespace + ".");
+            catch (ManagementException ex) when (ex.ErrorCode == ManagementStatus.InvalidNamespace || ex.ErrorCode == ManagementStatus.InvalidClass || ex.ErrorCode == ManagementStatus.NotSupported)
+            {
+                throw new NotSupportedException(ex.Message, ex);
+            }
+            catch (ManagementException ex) when (ex.ErrorCode == ManagementStatus.AccessDenied)
+            {
+                throw new UnauthorizedAccessException(ex.Message, ex);
+            }
+            throw new NotSupportedException("No " + ClassName + " instance found in " + Namespace + ".");
         }
 
         /// <summary>

@@ -26,6 +26,10 @@ namespace FanControl.DellWmiPlugin.Tests
             public double Manual;
             public int Stage = 1;
             public bool Bios = true;
+            public readonly Queue<(double When, double Target)> Coming = new Queue<(double, double)>();
+            public double? Now;
+            public uint Read;
+            public double ReadAt = double.NegativeInfinity;
         }
 
         public string Name = "";
@@ -47,7 +51,10 @@ namespace FanControl.DellWmiPlugin.Tests
         public int? BiosStage;                  // stage reported under BIOS control; null: 1 if the fan turns
         public double SpinUp = 1100;            // fastest change, in RPM per second
         public double SpinDown = 800;
-        public double Approach = double.PositiveInfinity; // share of the remaining distance covered per second
+        public double ApproachUp = double.PositiveInfinity;   // share of the remaining distance covered per second
+        public double ApproachDown = double.PositiveInfinity;
+        public double Lag;                      // seconds before a fan reacts to anything
+        public double RefreshSeconds;           // some BIOSes measure less often than they are asked
 
         public Func<int, int> ReportedStage = s => s;
 
@@ -63,17 +70,20 @@ namespace FanControl.DellWmiPlugin.Tests
             _fans = Enumerable.Range(0, fans).Select(i => new Fan { Rpm = 3200 }).ToArray();
         }
 
-        /// <summary>Makes the fans as sluggish as those of a real Latitude 5540; see its scan in reports.</summary>
+        /// <summary>Makes the fans move like those of a real Latitude 5540. TwinTests holds this against its recording.</summary>
         public SimLaptop Sluggish()
         {
-            SpinUp = 140;
-            SpinDown = 110;
-            Approach = 0.12;
+            SpinUp = 150;
+            SpinDown = 115;
+            ApproachUp = 0.165;
+            ApproachDown = 0.09;
+            Lag = 1.7;
             return this;
         }
 
         public double Rpm(int fan) => _fans[fan].Rpm;
         public void Knock(int fan, double rpm) => _fans[fan].Manual = rpm;
+        public void StartAt(int fan, double rpm) => _fans[fan].Rpm = rpm;
         private double RealRpm(int stage) => (Real ?? Listed)[Math.Min(stage, (Real ?? Listed).Length - 1)];
 
         public void Step(double seconds)
@@ -86,8 +96,15 @@ namespace FanControl.DellWmiPlugin.Tests
                 {
                     var f = _fans[i];
                     double target = DeadFans.Contains(i) ? 0 : BiosInControl || f.Bios || IgnoresStages ? BiosTarget(Time) : f.Manual;
+                    if (Lag > 0)
+                    {
+                        f.Coming.Enqueue((Time + Lag, target));
+                        while (f.Coming.Count > 0 && f.Coming.Peek().When <= Time + 1e-9)
+                            f.Now = f.Coming.Dequeue().Target;
+                        target = f.Now ?? f.Rpm;
+                    }
                     double missing = target - f.Rpm;
-                    f.Rpm += Math.Sign(missing) * Math.Min(Math.Abs(missing) * Math.Min(1, Approach * dt), (missing > 0 ? SpinUp : SpinDown) * dt);
+                    f.Rpm += Math.Sign(missing) * Math.Min(Math.Abs(missing) * Math.Min(1, (missing > 0 ? ApproachUp : ApproachDown) * dt), (missing > 0 ? SpinUp : SpinDown) * dt);
                 }
             }
         }
@@ -149,8 +166,15 @@ namespace FanControl.DellWmiPlugin.Tests
                     eaxOut = (uint)(Listed[Math.Min(stage, Listed.Length - 1)] / Units);
                     return true;
                 case DellSmm.GetFanSpeed:
+                    if (RefreshSeconds > 0 && Time - fan.ReadAt < RefreshSeconds)
+                    {
+                        eaxOut = fan.Read;
+                        return true;
+                    }
                     double jitter = fan.Rpm > 0 ? (_reads++ * 7 % 41) - 20 : 0;
-                    eaxOut = (uint)((fan.Rpm + jitter) / Units);
+                    eaxOut = (uint)(Math.Max(0, fan.Rpm + jitter) / Units);
+                    fan.Read = eaxOut;
+                    fan.ReadAt = Time;
                     return true;
                 case DellSmm.GetFanState:
                     eaxOut = BiosInControl || fan.Bios ? (uint)(BiosStage ?? (fan.Rpm > 0 ? 1 : 0)) : (uint)ReportedStage(fan.Stage);

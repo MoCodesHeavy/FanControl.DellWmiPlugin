@@ -13,6 +13,7 @@ namespace FanControl.DellWmiPlugin
         private const double HeldDriftSeconds = 10;
         private const int MaxHoldFailures = 3;
         private const double StrandedSeconds = 10;
+        private const double SmoothRestSeconds = 600;
         private const double GoodHoldSeconds = 600; // one that lasted this long proves that holding works
 
         private sealed class Channel
@@ -25,6 +26,8 @@ namespace FanControl.DellWmiPlugin
             public double? DriftingSince;
             public int HoldFailures;
             public double? HeldSince;
+            public SpeedGlide Glide;
+            public double SmoothAgainAt;
         }
 
         private readonly FanHardware _hw;
@@ -38,21 +41,21 @@ namespace FanControl.DellWmiPlugin
         private List<SpeedHold.Target> _holdTargets;
         private double _now;
 
-        public FanController(FanHardware hw, ScanResult scan, Action<string> log)
+        public FanController(FanHardware hw, ScanResult scan, Action<string> log, bool smooth = true)
         {
             _hw = hw;
             _log = log;
             _channels = hw.Fans.Select(f => new Channel
             {
                 Fan = f,
-                Plan = LevelPlanFor(f, scan),
+                Plan = LevelPlanFor(f, scan, smooth),
             }).ToList();
         }
 
-        private static LevelPlan LevelPlanFor(FanChannel fan, ScanResult scan)
+        private static LevelPlan LevelPlanFor(FanChannel fan, ScanResult scan, bool smooth)
         {
             var measured = scan?.Fans.Find(f => f.Number == fan.Index + 1);
-            return (measured != null ? LevelPlan.From(measured) : null) ?? LevelPlan.Unscanned(fan);
+            return (measured != null ? LevelPlan.From(measured, smooth) : null) ?? LevelPlan.Unscanned(fan);
         }
 
         public LevelPlan PlanFor(FanChannel fan) => For(fan).Plan;
@@ -76,7 +79,10 @@ namespace FanControl.DellWmiPlugin
             _hold = null;
             _inControl = false;
             foreach (var c in _channels)
+            {
                 c.Applied = null;
+                c.Glide = null;
+            }
             return _hw.GiveToBios();
         }
 
@@ -136,7 +142,11 @@ namespace FanControl.DellWmiPlugin
             }
             var changed = _channels.Where(c => wanted[c] != c.Applied).ToList();
             if (_inControl && changed.Count == 0)
+            {
+                if (freshReadings)
+                    Glide();
                 return;
+            }
             if (_hold != null)
             {
                 // Cut off halfway: the BIOS may have control at this moment, and the other fans may be mid-swing.
@@ -157,7 +167,9 @@ namespace FanControl.DellWmiPlugin
                 changed = _channels;
             }
 
-            foreach (var c in changed.Where(c => !wanted[c].Held))
+            foreach (var c in changed)
+                c.Glide = null;
+            foreach (var c in changed.Where(c => !wanted[c].Held && !wanted[c].Smooth))
             {
                 // A refused stage is tried again at the next update, or when a running hold is over.
                 bool done = _hw.SetStage(c.Fan, wanted[c].Stage);
@@ -165,6 +177,14 @@ namespace FanControl.DellWmiPlugin
                 c.Refused = done ? null : wanted[c];
                 c.DriftingSince = null;
             }
+            foreach (var c in changed.Where(c => wanted[c].Smooth))
+            {
+                var level = wanted[c];
+                c.Glide = new SpeedGlide(_hw, c.Fan, level.Stage, level.HighStage, level.LowRpm, level.HighRpm, level.Motion);
+                c.Applied = level;
+                c.DriftingSince = null;
+            }
+            Glide();
             var toHold = changed.Where(c => wanted[c].Held).ToList();
             if (toHold.Count == 0 || !_inControl)
                 return;
@@ -180,18 +200,48 @@ namespace FanControl.DellWmiPlugin
         {
             if (_emergency)
                 return c.Plan.Top;
-            // The BIOS switch covers every fan, so one without a control would be stuck at whatever it was doing.
-            float percent = c.Requested ?? _channels.Max(o => o.Requested ?? 0);
+            float percent = PercentFor(c);
             var level = c.Plan.Pick(percent);
             // Off is for whoever asked for it. The other fan may cool something this curve knows nothing about.
             if (c.Requested == null && level == c.Plan.Levels[0])
                 level = c.Plan.Levels[1];
-            return level.Held && c.HoldFailures >= MaxHoldFailures ? c.Plan.StageAbove(level) : level;
+            if (level.Smooth && c.HoldFailures >= MaxHoldFailures && _now >= c.SmoothAgainAt)
+                c.HoldFailures = 0; // whatever kept the fan from following may be over, such as a slow wake from sleep
+            return (level.Held || level.Smooth) && c.HoldFailures >= MaxHoldFailures ? c.Plan.StageAbove(level) : level;
+        }
+
+        /// <summary>The BIOS switch covers every fan, so one without a control would be stuck at whatever it was doing.</summary>
+        private float PercentFor(Channel c) => c.Requested ?? _channels.Max(o => o.Requested ?? 0);
+
+        /// <summary>Keeps every fan with a smooth level near the speed its curve asks for at this moment.</summary>
+        private void Glide()
+        {
+            foreach (var c in _channels.Where(c => c.Glide != null && c.Applied != null))
+            {
+                c.Glide.Aim = c.Plan.AimFor(PercentFor(c), c.Applied);
+                c.Glide.Tick(_now);
+                if (c.Glide.Proven)
+                    c.HoldFailures = 0;
+                if (!c.Glide.Lost)
+                    continue;
+
+                c.HoldFailures++;
+                c.Glide = null;
+                c.Applied = null;
+                _inControl = false; // most likely the BIOS took the fans back, so take them again at the next update
+                if (c.HoldFailures < MaxHoldFailures)
+                    _log("Fan " + (c.Fan.Index + 1) + " is not following any more; taking control again.");
+                else
+                {
+                    c.SmoothAgainAt = _now + SmoothRestSeconds;
+                    _log("Fan " + (c.Fan.Index + 1) + " does not follow smooth speeds. Using the faster stage for " + SmoothRestSeconds / 60 + " minutes.");
+                }
+            }
         }
 
         private void CheckForDrift()
         {
-            foreach (var c in _channels.Where(c => c.Applied != null))
+            foreach (var c in _channels.Where(c => c.Applied != null && !c.Applied.Smooth))
             {
                 var level = c.Applied;
                 bool off = level.Held

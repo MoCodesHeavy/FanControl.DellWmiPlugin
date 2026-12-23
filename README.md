@@ -9,6 +9,7 @@ The built-in Dell plugin talks to the BIOS through the old I/O-port SMM interfac
 - **Fan RPM** for each fan the BIOS reports
 - **Fan control** per fan, paired automatically with its RPM sensor
 - **An automatic fan scan** that finds out which speeds your laptop really has, and a report that shows them
+- **Smooth speeds** (new, off by default): fan speeds *between* the BIOS's fixed stages, on laptops where the scan shows that it works
 - **BIOS temperature sensors** (CPU and board sensors)
 
 No kernel driver is installed. Everything goes through Dell's own WMI interface.
@@ -39,19 +40,25 @@ Get-CimClass -Namespace root\dcim\sysman\diagnostics -ClassName LegacyDiags | Se
 ## Install
 
 1. Download `FanControl.DellWmiPlugin.dll` from the [Releases](../../releases) page.
-2. Close FanControl.
+2. Close FanControl: right-click its icon next to the clock and choose Exit. Don't end it in Task Manager, or the fans stay at their last speed.
 3. Create the folder `C:\Program Files (x86)\FanControl\Plugins\DellWmi` and copy the DLL into it.
 4. Optional: move the built-in `Plugins\DellPlugin` folder out of `Plugins`. On unsupported machines it only produces errors.
 5. Start FanControl as administrator.
 
-Or, from an admin PowerShell after downloading the DLL to your Downloads folder:
+Or, after downloading the DLL to your Downloads folder and closing FanControl, from an admin PowerShell:
 
 ```powershell
 $fc = 'C:\Program Files (x86)\FanControl'
-Stop-Process -Name FanControl -Force -ErrorAction SilentlyContinue
-New-Item -ItemType Directory "$fc\Plugins\DellWmi" -Force | Out-Null
-Copy-Item "$env:USERPROFILE\Downloads\FanControl.DellWmiPlugin.dll" "$fc\Plugins\DellWmi\" -Force
-Unblock-File "$fc\Plugins\DellWmi\FanControl.DellWmiPlugin.dll"
+if (Get-Process FanControl -ErrorAction SilentlyContinue) {
+    'FanControl is still running. Right-click its icon next to the clock, choose Exit, and run this again.'
+} else {
+    Stop-Service FanControl.Service -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory "$fc\Plugins\DellWmi" -Force | Out-Null
+    Copy-Item "$env:USERPROFILE\Downloads\FanControl.DellWmiPlugin.dll" "$fc\Plugins\DellWmi\" -Force
+    Unblock-File "$fc\Plugins\DellWmi\FanControl.DellWmiPlugin.dll"
+    Start-Service FanControl.Service -ErrorAction SilentlyContinue
+    Start-Process "$fc\FanControl.exe"
+}
 ```
 
 If FanControl reports missing `Dell/...` sensors afterwards, those entries belong to the old plugin. Remove the old cards from your configuration.
@@ -71,6 +78,8 @@ You'll find these files next to the plugin's DLL:
 | `DellWmi.report.html` | The report: open it in a browser to see your fan speeds and what each curve percentage does |
 | `DellWmi.scan.txt` | The same results as text, which the plugin reads at every start |
 | `DellWmi.scan.interrupted` | Only there if a scan was cut off, for example by a crash. Delete it to allow another scan |
+| `DellWmi.fans.taken` | Only there while a curve controls the fans. It tells the next start whether they were given back |
+| `DellWmi.smooth.txt` | Only there if you create it, to ask for [smooth speeds](#smooth-speeds) |
 
 The report has a button that opens a GitHub issue with the results filled in. They contain the laptop model, the BIOS version and fan speeds, but no service tag or personal data. Nothing is sent until you submit the issue.
 
@@ -87,6 +96,24 @@ The plugin picks the speed closest to the requested percentage of the fastest sp
 
 Your own table is in the report. **If you are updating from v1.0, check your curve after the scan:** if your laptop turns out to have more speeds than v1.0 used, the percentages shift.
 
+## Smooth speeds
+
+Many Dells jump from a quiet stage straight to a loud one. Smooth speeds fill that gap: the plugin switches gently between the two stages, and because a fan takes seconds to speed up or slow down, it stays close to a speed in between. This doesn't need any help from the BIOS.
+
+> **This is new and has only run in simulation so far.** That is why it is off until you ask for it. If you try it, please share your report and tell us how it sounds.
+
+**To turn it on:**
+
+1. Close FanControl.
+2. Create an empty file named `DellWmi.smooth.txt` next to the plugin's DLL.
+3. Start FanControl and leave the laptop idle. It scans the fans again, which can take up to ten minutes.
+
+The scan tests every wide gap between two stages and only uses smooth speeds where the fan stays steady. If they don't work on your laptop, it says so and everything stays as it was.
+
+**To turn it off:** close FanControl, delete the file and start FanControl again. There is no new scan.
+
+While a speed in between is in use, the fan speed moves up and down a little, and the plugin sends up to 40 stage changes a minute. The stages themselves run exactly as before.
+
 ## Safety
 
 - **Emergency override:** if the BIOS CPU sensor reaches **95 °C**, all fans go to their fastest measured speed regardless of your curve, until the CPU is back to 90 °C.
@@ -96,7 +123,7 @@ Your own table is in the report. **If you are updating from v1.0, check your cur
 - **One control, all fans:** Dell's BIOS hands over all fans or none. If you control only one, the others follow it. They never switch off, though: a fan only stops if its own control asks for that.
 - **If the BIOS doesn't take its fans back:** the plugin keeps trying. After 10 seconds without success it runs the fans at full speed and tells you, so they are never left slow with nobody watching.
 - **Sleep/resume:** if the BIOS takes control back after resume, the plugin notices within about 20 seconds and re-applies your setting. It can't notice while the BIOS happens to run the same stage you asked for.
-- **Crashes:** if FanControl is killed or crashes while it controls the fans, they stay at their last speed until you reboot or run the restore command below.
+- **Crashes:** if FanControl is killed or crashes while it controls the fans, they stay at their last speed, which can be *off*. The next time FanControl starts, the plugin notices and first gives them back to the BIOS. Until then, start FanControl again, reboot or run the restore command below.
 
 Restore BIOS automatic fan control manually (admin PowerShell):
 
@@ -124,7 +151,7 @@ The output is `src/bin/Release/net10.0/FanControl.DellWmiPlugin.dll`. The `lib` 
 dotnet test tests
 ```
 
-The tests run the plugin against a simulated laptop, so they need neither Windows nor a Dell. Reports from real laptops go into [`tests/reports`](tests/reports) and are checked on every build. The [design notes](docs/superpowers/specs/2026-12-22-fan-scan-design.md) explain how the scan decides.
+The tests run the plugin against a simulated laptop, so they need neither Windows nor a Dell. Reports from real laptops go into [`tests/reports`](tests/reports) and are checked on every build. They also run it on hundreds of made-up Dells with different fans and BIOSes. The design notes explain [how the scan decides](docs/superpowers/specs/2026-12-22-fan-scan-design.md) and [how smooth speeds work](docs/superpowers/specs/2026-12-23-smooth-speeds-design.md).
 
 ## Credits
 
