@@ -31,3 +31,5 @@ jobs:
         with:
           files: src/bin/Release/net10.0/FanControl.DellWmiPlugin.dll
           generate_release_notes: true
+          # A tag like v1.3.0-beta.1 is for testers and must not become the latest version for everybody.
+          prerelease: ${{ contains(github.ref_name, '-') }}
