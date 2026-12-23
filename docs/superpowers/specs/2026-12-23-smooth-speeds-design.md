@@ -1,6 +1,6 @@
 # Smooth speeds: design
 
-**Status:** works in simulation. It has not run on a real laptop yet, which is why it is off by default.
+**Status:** works in simulation and, in a first short trial, on one real laptop. Off by default until more is known.
 
 ## Why
 
@@ -57,9 +57,25 @@ its fans back. Results of one run over 4000 laptops that were not used for tunin
 
 Made-up laptops show that the logic holds up. They do not show how common any of these fans are.
 
+## The first real laptop
+
+Latitude 5540, BIOS 1.33.0, 2026-12-23. The scan took three minutes ([report](../../../tests/reports/latitude-5540-1.33.0-smooth.txt)):
+
+| Wanted | Average | Lowest to highest |
+|---|---|---|
+| 3182 | 3196 | 3041 to 3372 (10%) |
+| 2706 | 2657 | 2631 to 2691 (2%) |
+
+With the processor kept at about 55 °C for two and a half minutes, the fan then followed its curve between 2800 and
+3980 RPM without losing it once. In the middle of the gap it is less even than the simulated fan, which stayed within
+200 RPM.
+
+On this laptop the stage that the BIOS reports follows the measured speed (2 above roughly 3200 RPM, 1 below) and not
+the stage that was sent. So the reported stage says nothing about a gliding fan, and is not used for one.
+
 ## Not known yet
 
-- What it sounds like. A steady change of about 200 RPM may be noticeable in a quiet room.
+- What it sounds like. A steady change of 200 to 330 RPM may be noticeable in a quiet room.
 - Whether every fan controller puts up with a stage command every few seconds for hours.
 
 Reports from real laptops have to answer both before this can be on by default.

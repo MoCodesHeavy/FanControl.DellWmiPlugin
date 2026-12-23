@@ -18,7 +18,7 @@ No kernel driver is installed. Everything goes through Dell's own WMI interface.
 
 | Model | BIOS fan levels | Status |
 |---|---|---|
-| Dell Latitude 5540 | Off / ~2,400 / ~4,000 RPM | Reading and control working. Scanned with v1.1: no speed in between can be held |
+| Dell Latitude 5540 | Off / ~2,400 / ~4,000 RPM | Reading and control working. The BIOS holds no speed in between, but [smooth speeds](#smooth-speeds) work |
 | Dell Inspiron 13 5320 | Off / ~2,500 / ~4,900 RPM, and a listed 6,600 RPM not yet confirmed | Reading and control working with v1.0 ([issue 1](../../issues/1)) |
 
 Other Dell models that expose `LegacyDiags` may work. Reading RPM and temperatures is very likely to work on them. Fan **control** depends on whether the BIOS accepts the commands that hand over fan control. The fan scan finds that out for you. Please share its report, whether it worked or not.
@@ -100,7 +100,7 @@ Your own table is in the report. **If you are updating from v1.0, check your cur
 
 Many Dells jump from a quiet stage straight to a loud one. Smooth speeds fill that gap: the plugin switches gently between the two stages, and because a fan takes seconds to speed up or slow down, it stays close to a speed in between. This doesn't need any help from the BIOS.
 
-> **This is new and has only run in simulation so far.** That is why it is off until you ask for it. If you try it, please share your report and tell us how it sounds.
+> **This is new and has only run briefly on one real laptop so far,** a Latitude 5540. That is why it is off until you ask for it. If you try it, please share your report and tell us how it sounds.
 
 **To turn it on:**
 
@@ -112,7 +112,7 @@ The scan tests every wide gap between two stages and only uses smooth speeds whe
 
 **To turn it off:** close FanControl, delete the file and start FanControl again. There is no new scan.
 
-While a speed in between is in use, the fan speed moves up and down a little, and the plugin sends up to 40 stage changes a minute. The stages themselves run exactly as before.
+While a speed in between is in use, the fan speed moves up and down a little (by up to 330 RPM on the Latitude), and the plugin sends up to 40 stage changes a minute. The stages themselves run exactly as before.
 
 ## Safety
 

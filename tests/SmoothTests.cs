@@ -55,6 +55,17 @@ namespace FanControl.DellWmiPlugin.Tests
 
         // ---- scan ----------------------------------------------------------------
 
+        /// <summary>The first real laptop it ran on. Its fan is less even than the simulated one, but good enough.</summary>
+        [Fact]
+        public void Real_latitude_gets_smooth_speeds()
+        {
+            var scan = ScanText.Parse(System.IO.File.ReadAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "reports", "latitude-5540-1.33.0-smooth.txt")));
+            Assert.Equal(new[] { 2, 2 }, new[] { scan.Fans[0].Glides.Count, scan.Fans[0].Glides.Count(g => g.Works) });
+            var level = Assert.Single(LevelPlan.From(scan.Fans[0]).Levels.Where(l => l.Smooth));
+            Assert.InRange(level.MinRpm, 2500, 2600);
+            Assert.InRange(level.MaxRpm, 3750, 3850);
+        }
+
         [Fact]
         public void Scan_learns_how_the_fan_moves()
         {
