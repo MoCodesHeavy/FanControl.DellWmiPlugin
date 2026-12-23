@@ -32,6 +32,8 @@ It checks itself: every five seconds it starts a forecast, lets it run for 30 se
 
 The three autopilots are offered as temperature sensors whose value is the wanted percentage. That way they are used only by those who choose them, and FanControl stays in charge. The value is never 0, because 0 usually means "no reading".
 
+A real fan takes its time to stop: the Latitude's needs 36 seconds from full speed and lingers at 1,980 RPM on the way. The check for a BIOS that took the fans back allows a minute for that.
+
 ## Cooling check (`CoolingHealth`)
 
 Degrees per watt of the heatsink at full air, one value a day, noted only while the model is sure of it to 25%. The median of the last five days is compared with the best week so far. At 35% worse the user is told once, and again only after it was below 15% in between.

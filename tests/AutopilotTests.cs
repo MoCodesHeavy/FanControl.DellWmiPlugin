@@ -78,7 +78,7 @@ namespace FanControl.DellWmiPlugin.Tests
                 desk.Run(9000, Evening(1), name == null ? OwnCurve(desk) : Pilot(desk, name));
                 double usual = desk.Rpms.Take(6000).Average();
                 _output.WriteLine("EVENING " + (smooth ? "smooth " : "stages ") + (name ?? "own curve") + ": first part " + usual.ToString("0") + " RPM, off " + (100.0 * desk.Rpms.Take(6000).Count(r => r < 300) / 6000).ToString("0") +
-                    "%, hottest " + desk.Temps.Take(6000).Max().ToString("0") + " C, over 88 for " + desk.Temps.Take(6000).Count(t => t > 88) + " s | steady work " + desk.Rpms.Skip(6600).Take(1200).Average().ToString("0") + " RPM at " + desk.Temps.Skip(6600).Take(1200).Average().ToString("0.0") +
+                    "%, starts " + desk.Starts(6000) + ", hottest " + desk.Temps.Take(6000).Max().ToString("0") + " C, over 88 for " + desk.Temps.Take(6000).Count(t => t > 88) + " s | steady work " + desk.Rpms.Skip(6600).Take(1200).Average().ToString("0") + " RPM at " + desk.Temps.Skip(6600).Take(1200).Average().ToString("0.0") +
                     " C | hottest of all " + desk.Temps.Max().ToString("0.0") + " | swings " + desk.Swings() + " | " + string.Join(" / ", desk.Lines.Skip(2).Take(3)));
                 return usual;
             }
@@ -191,6 +191,31 @@ namespace FanControl.DellWmiPlugin.Tests
                 _output.WriteLine("PILLOW hottest " + d.Temps.Max().ToString("0.0") + ", ends at " + d.Temps.Last().ToString("0.0") + " with " + d.Rpms.Last().ToString("0") + " RPM");
                 Assert.True(d.Temps.Max() < 90, "reached " + d.Temps.Max());
                 Assert.True(d.Temps.Last() < 83, "ends at " + d.Temps.Last());
+            }
+        }
+
+        /// <summary>The real fan takes 36 seconds to stop from full speed, and reports a stage while it still turns.</summary>
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void Fan_that_takes_its_time_to_stop_is_not_mistaken_for_one_the_bios_took_back(bool smooth)
+        {
+            using (var d = new Desk(smooth))
+            {
+                d.Start();
+                for (int i = 0; i < 5; i++)
+                {
+                    d.Run(60, t => 7, () => 100);
+                    d.Run(120, t => 7, () => 0);
+                    Assert.True(d.Rpms.Last() < 1, "at " + d.Rpms.Last());
+                }
+                Assert.DoesNotContain(d.Lines, l => l.Contains("not at its stage"));
+                Assert.Single(d.Sim.Writes, w => w == "take");
+
+                d.Sim.BiosInControl = true; // now it really did, for example after sleep
+                d.Run(100, t => 7, () => 0);
+                Assert.Equal(2, d.Sim.Writes.Count(w => w == "take"));
+                Assert.True(d.Rpms.Last() < 1, "at " + d.Rpms.Last());
             }
         }
 

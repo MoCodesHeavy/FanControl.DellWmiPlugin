@@ -11,6 +11,7 @@ namespace FanControl.DellWmiPlugin
         private const float EmergencyOverTemp = 90; // ...until it has cooled down to this
         private const double DriftSeconds = 20;     // reported stages lag behind for several seconds
         private const double HeldDriftSeconds = 10;
+        private const double StopSeconds = 60;      // a fan may take most of a minute to stop, and reports a stage until then
         private const int MaxHoldFailures = 3;
         private const double StrandedSeconds = 10;
         private const double SmoothRestSeconds = 600;
@@ -24,6 +25,7 @@ namespace FanControl.DellWmiPlugin
             public FanLevel Applied;
             public FanLevel Refused;
             public double? DriftingSince;
+            public double SetAt;
             public int HoldFailures;
             public double? HeldSince;
             public SpeedGlide Glide;
@@ -176,6 +178,7 @@ namespace FanControl.DellWmiPlugin
                 c.Applied = done ? wanted[c] : null;
                 c.Refused = done ? null : wanted[c];
                 c.DriftingSince = null;
+                c.SetAt = now;
             }
             foreach (var c in changed.Where(c => wanted[c].Smooth))
             {
@@ -246,7 +249,8 @@ namespace FanControl.DellWmiPlugin
                 var level = c.Applied;
                 bool off = level.Held
                     ? _hold == null && !(c.Fan.Rpm.HasValue && BetweenScan.InGap(c.Fan.Rpm.Value, level.LowRpm, level.HighRpm))
-                    : c.Fan.State.HasValue && c.Fan.State != level.ReadsAs && c.Fan.State != level.Stage;
+                    : c.Fan.State.HasValue && c.Fan.State != level.ReadsAs && c.Fan.State != level.Stage
+                        && !(level.Stage == 0 && _now - c.SetAt < StopSeconds);
                 c.DriftingSince = off ? c.DriftingSince ?? _now : (double?)null;
                 if (!off || _now - c.DriftingSince.Value < (level.Held ? HeldDriftSeconds : DriftSeconds))
                     continue;

@@ -60,7 +60,7 @@ namespace FanControl.DellWmiPlugin.Tests
         public readonly List<float> Asked = new List<float>();
 
         /// <summary>A Latitude 5540 that has been scanned before.</summary>
-        public Desk(bool smooth = true) : this(new SimLaptop(1) { Listed = new[] { 0, 2400, 4000 } }.Sluggish())
+        public Desk(bool smooth = true) : this(new SimLaptop(1) { Listed = new[] { 0, 2400, 4000 }, LingerRpm = 1980, LingerSeconds = 14, KickStart = 750, StageFromSpeed = true }.Sluggish())
         {
             File.Copy(Path.Combine(AppContext.BaseDirectory, "reports", "latitude-5540-1.33.0-smooth.txt"), Path.Combine(Folder, "DellWmi.scan.txt"));
             if (smooth)
@@ -119,6 +119,9 @@ namespace FanControl.DellWmiPlugin.Tests
             Rpms.Clear();
             Asked.Clear();
         }
+
+        /// <summary>How often the fan starts from a standstill, which is easier to hear than any change of speed.</summary>
+        public int Starts(int seconds) => Enumerable.Range(1, seconds - 1).Count(i => Rpms[i - 1] < 1 && Rpms[i] >= 1);
 
         /// <summary>How often the sound clearly goes up and down again.</summary>
         public int Swings(double rpm = 500)

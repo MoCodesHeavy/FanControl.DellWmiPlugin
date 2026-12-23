@@ -160,7 +160,7 @@ The plugin also notes, day by day, how many degrees each watt adds at the same f
 - **Hand-back on exit:** when FanControl closes, or all controls are set back to automatic, the plugin re-enables the BIOS's own fan control.
 - **One control, all fans:** Dell's BIOS hands over all fans or none. If you control only one, the others follow it. They never switch off, though: a fan only stops if its own control asks for that.
 - **If the BIOS doesn't take its fans back:** the plugin keeps trying. After 10 seconds without success it runs the fans at full speed and tells you, so they are never left slow with nobody watching.
-- **Sleep/resume:** if the BIOS takes control back after resume, the plugin notices within about 20 seconds and re-applies your setting. It can't notice while the BIOS happens to run the same stage you asked for.
+- **Sleep/resume:** if the BIOS takes control back after resume, the plugin notices within about 20 seconds, or a minute if a fan has just been told to stop, and re-applies your setting. It can't notice while the BIOS happens to run the same stage you asked for.
 - **Crashes:** if FanControl is killed or crashes while it controls the fans, they stay at their last speed, which can be *off*. The next time FanControl starts, the plugin notices and first gives them back to the BIOS. Until then, start FanControl again, reboot or run the restore command below.
 
 Restore BIOS automatic fan control manually (admin PowerShell):

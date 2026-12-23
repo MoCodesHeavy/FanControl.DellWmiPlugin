@@ -28,6 +28,7 @@ namespace FanControl.DellWmiPlugin.Tests
             public bool Bios = true;
             public readonly Queue<(double When, double Target)> Coming = new Queue<(double, double)>();
             public double? Now;
+            public double Lingered;
             public uint Read;
             public double ReadAt = double.NegativeInfinity;
         }
@@ -55,6 +56,10 @@ namespace FanControl.DellWmiPlugin.Tests
         public double ApproachDown = double.PositiveInfinity;
         public double Lag;                      // seconds before a fan reacts to anything
         public double RefreshSeconds;           // some BIOSes measure less often than they are asked
+
+        public double LingerRpm, LingerSeconds; // on its way to a stop, the fan stays at this speed for a while
+        public double KickStart;                 // RPM per second from a standstill up to that speed
+        public bool StageFromSpeed;              // reports the stage that fits the speed, not the one that was set
 
         public Func<int, int> ReportedStage = s => s;
 
@@ -102,6 +107,19 @@ namespace FanControl.DellWmiPlugin.Tests
                         while (f.Coming.Count > 0 && f.Coming.Peek().When <= Time + 1e-9)
                             f.Now = f.Coming.Dequeue().Target;
                         target = f.Now ?? f.Rpm;
+                    }
+                    f.Lingered = target > 0 ? 0 : f.Rpm <= LingerRpm + 50 ? f.Lingered + dt : f.Lingered;
+                    if (target <= 0 && LingerRpm > 0)
+                    {
+                        if (f.Lingered >= LingerSeconds)
+                            f.Rpm = 0; // the last bit takes no time
+                        else
+                            target = Math.Min(f.Rpm, LingerRpm);
+                    }
+                    if (target > 0 && f.Rpm < Math.Min(target, LingerRpm) && KickStart > 0)
+                    {
+                        f.Rpm += KickStart * dt;
+                        continue;
                     }
                     double missing = target - f.Rpm;
                     f.Rpm += Math.Sign(missing) * Math.Min(Math.Abs(missing) * Math.Min(1, (missing > 0 ? ApproachUp : ApproachDown) * dt), (missing > 0 ? SpinUp : SpinDown) * dt);
@@ -177,7 +195,7 @@ namespace FanControl.DellWmiPlugin.Tests
                     fan.ReadAt = Time;
                     return true;
                 case DellSmm.GetFanState:
-                    eaxOut = BiosInControl || fan.Bios ? (uint)(BiosStage ?? (fan.Rpm > 0 ? 1 : 0)) : (uint)ReportedStage(fan.Stage);
+                    eaxOut = StageFromSpeed ? (uint)Enumerable.Range(0, Listed.Length).OrderBy(s => Math.Abs(Listed[s] - fan.Rpm)).First() : BiosInControl || fan.Bios ? (uint)(BiosStage ?? (fan.Rpm > 0 ? 1 : 0)) : (uint)ReportedStage(fan.Stage);
                     return true;
                 case DellSmm.SetFanState:
                     Writes.Add("fan" + n + "=" + stage);
