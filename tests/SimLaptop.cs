@@ -63,6 +63,14 @@ namespace FanControl.DellWmiPlugin.Tests
 
         public Func<int, int> ReportedStage = s => s;
 
+        public List<Func<double, double>> Others = new List<Func<double, double>> { t => 38 }; // sensors after the CPU
+        public bool HidesTempTypes;              // does not say what a sensor belongs to
+        public int[] Numbers;                    // the fan numbers this BIOS uses; null: 0, 1, 2...
+        public bool AnswersAnyFan;               // has a fan for every number, all the same ones
+        public double CallSeconds;               // how long the BIOS stops everything for one command
+        public Func<int, double?> Reading = i => null; // what it claims a fan's speed is, if not the truth
+        public int Calls;
+
         public double Time;
         private double _given = double.NegativeInfinity;
         public bool BiosInControl = true;
@@ -129,6 +137,9 @@ namespace FanControl.DellWmiPlugin.Tests
 
         public bool TryCall(uint eax, uint ebx, out uint eaxOut, out uint edxOut)
         {
+            Calls++;
+            if (CallSeconds > 0)
+                Step(CallSeconds);
             BeforeCall?.Invoke(eax, ebx);
             edxOut = 0;
             eaxOut = 0xFFFF;
@@ -167,15 +178,16 @@ namespace FanControl.DellWmiPlugin.Tests
             }
             if (eax == DellSmm.GetTemp || eax == DellSmm.GetTempType)
             {
-                if (n > 1)
+                if (n > Others.Count || (HidesTempTypes && eax == DellSmm.GetTempType))
                     return false;
-                eaxOut = eax == DellSmm.GetTempType ? (n == 0 ? 0u : 4u) : n == 0 ? (uint)Cpu(Time) : 38u;
+                eaxOut = eax == DellSmm.GetTempType ? (n == 0 ? 0u : 4u) : (uint)(n == 0 ? Cpu(Time) : Others[n - 1](Time));
                 return true;
             }
-            if (n >= _fans.Length)
+            int which = AnswersAnyFan ? n % _fans.Length : Numbers != null ? Array.IndexOf(Numbers, n) : n;
+            if (which < 0 || which >= _fans.Length)
                 return false;
 
-            var fan = _fans[n];
+            var fan = _fans[which];
             switch (eax)
             {
                 case DellSmm.GetNomSpeed:
@@ -190,7 +202,7 @@ namespace FanControl.DellWmiPlugin.Tests
                         return true;
                     }
                     double jitter = fan.Rpm > 0 ? (_reads++ * 7 % 41) - 20 : 0;
-                    eaxOut = (uint)(Math.Max(0, fan.Rpm + jitter) / Units);
+                    eaxOut = (uint)(Reading(which) ?? Math.Max(0, fan.Rpm + jitter) / Units);
                     fan.Read = eaxOut;
                     fan.ReadAt = Time;
                     return true;

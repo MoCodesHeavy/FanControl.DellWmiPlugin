@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using FanControl.Plugins;
 
@@ -25,9 +26,10 @@ namespace FanControl.DellWmiPlugin
         private readonly ScanStore _store;
         private readonly Func<IPowerMeter> _openMeter;
         private readonly Func<DateTime> _today;
+        private readonly Action<double> _wait;
 
         private readonly object _lock = new object();
-        private ISmm _smm;
+        private SteadySmm _smm;
         private Machine _machine;
         private FanHardware _hw;
         private FanController _control;
@@ -42,6 +44,10 @@ namespace FanControl.DellWmiPlugin
         private IReadOnlyList<int> _choices;
         private bool _heatFailed;
         private double _heatSavedAt;
+        private double _restUntil;
+        private double? _slowSince;
+        private int _failures;
+        private readonly Dictionary<string, Repeated> _repeated = new Dictionary<string, Repeated>();
 
         public DellWmiPlugin() : this(null, null) { }
 
@@ -50,7 +56,7 @@ namespace FanControl.DellWmiPlugin
         public DellWmiPlugin(IPluginLogger logger, IPluginDialog dialog)
             : this(logger, dialog, DellSmm.Open, Machine.Identify, OwnFolder(), SecondsSinceStart(), PowerMeter.Open) { }
 
-        internal DellWmiPlugin(IPluginLogger logger, IPluginDialog dialog, Func<ISmm> openSmm, Func<Machine> identify, string folder, Func<double> clock, Func<IPowerMeter> openMeter = null, Func<DateTime> today = null)
+        internal DellWmiPlugin(IPluginLogger logger, IPluginDialog dialog, Func<ISmm> openSmm, Func<Machine> identify, string folder, Func<double> clock, Func<IPowerMeter> openMeter = null, Func<DateTime> today = null, Action<double> wait = null)
         {
             _logger = logger;
             _dialog = dialog;
@@ -60,21 +66,23 @@ namespace FanControl.DellWmiPlugin
             _clock = clock;
             _openMeter = openMeter;
             _today = today ?? (() => DateTime.Now);
+            _wait = wait ?? (seconds => Thread.Sleep((int)(seconds * 1000)));
         }
 
         public string Name => "Dell WMI";
 
         public void Initialize()
         {
-            Close();
+            if (!TryClose())
+                return;
             lock (_lock)
             {
                 try
                 {
-                    _smm = _openSmm();
-                    if (!VerifySignature(_smm))
-                        throw new NotSupportedException("Dell SMM signature not returned over WMI.");
-
+                    _restUntil = double.NegativeInfinity;
+                    _slowSince = null;
+                    _failures = 0;
+                    Connect();
                     _machine = _identify();
                     _hw = new FanHardware(_smm, BiosSwitch.For(_machine.Model));
                     Log("Initialized on " + _machine + ": " + _hw.Fans.Count + " fan(s), " + _hw.Temps.Count + " temperature sensor(s).");
@@ -92,11 +100,35 @@ namespace FanControl.DellWmiPlugin
                     Log("Initialize failed: " + ex.Message);
                     CloseSmm();
                     // Without a word, all the user would see is that there are no fans.
-                    if (ex is NotSupportedException)
+                    if (!(ex is UnauthorizedAccessException) && _store.WorkedBefore)
+                        Tell("The Dell WMI plugin can't reach the fans, although it worked before on this laptop. Please restart FanControl, and if that doesn't help, the laptop.\n\nThe reason given is: " + ex.Message);
+                    else if (ex is NotSupportedException)
                         Tell("This laptop does not have the Dell interface that this plugin needs, so it can't read or control the fans here.\n\n" +
                             "To stop this message, close FanControl and delete the plugin's folder:\n" + _store.Folder);
                     else if (ex is UnauthorizedAccessException)
                         Tell("The Dell WMI plugin can't reach the fans without administrator rights. Please run FanControl as administrator.");
+                }
+            }
+        }
+
+        /// <summary>FanControl may start before WMI does, so one failure means little. Least of all where it worked before.</summary>
+        private void Connect()
+        {
+            int tries = _store.WorkedBefore ? 10 : 3;
+            for (int n = 1; ; n++)
+            {
+                try
+                {
+                    _smm = new SteadySmm(_openSmm, _clock);
+                    if (VerifySignature(_smm))
+                        return;
+                    throw new NotSupportedException("Dell SMM signature not returned over WMI.");
+                }
+                catch (Exception ex) when (n < tries && !(ex is UnauthorizedAccessException))
+                {
+                    _smm?.Dispose();
+                    _smm = null;
+                    _wait(1);
                 }
             }
         }
@@ -109,7 +141,8 @@ namespace FanControl.DellWmiPlugin
             foreach (var fan in _hw.Fans)
             {
                 container.FanSensors.Add(new FanSensor(fan));
-                container.ControlSensors.Add(new ControlSensor(this, fan));
+                if (_machine.Known)
+                    container.ControlSensors.Add(new ControlSensor(this, fan));
             }
             foreach (var t in _hw.Temps)
                 container.TempSensors.Add(new TempSensor(t));
@@ -136,10 +169,18 @@ namespace FanControl.DellWmiPlugin
                     ShowMessage();
                     return;
                 }
+                double started = _clock();
+                if (started < _restUntil)
+                    return;
                 try
                 {
-                    _hw.Poll();
-                    if (_scanner != null)
+                    _hw.Poll(Scanning);
+                    if (_failures > 0)
+                    {
+                        _failures = 0;
+                        LogNow("The BIOS answers again.", "update");
+                    }
+                    if (_scanner != null && !TooSlowToScan(started))
                         Scan();
                     if (!Scanning)
                         _control.Tick(_clock());
@@ -151,22 +192,61 @@ namespace FanControl.DellWmiPlugin
                 }
                 catch (Exception ex)
                 {
-                    Log("Update failed: " + ex.Message);
+                    LogRarely("update", "Update failed: " + ex.Message);
                     StopScan(ex.Message);
+                    if (++_failures >= BlindAfter)
+                    {
+                        _hw.Forget();
+                        WatchHeat(); // so that the autopilots know that they see nothing
+                    }
                 }
+                if (_smm.Slow)
+                    _restUntil = _clock() + Math.Min(LongestRest, RestShare * (_clock() - started));
             }
         }
 
-        public void Close()
+        // Each call to the BIOS stops the whole laptop until it is done. Where that takes long, the plugin asks less often.
+        private const double RestShare = 9, LongestRest = 8, SlowPatience = 60;
+        private const int BlindAfter = 3;
+        private static readonly TimeSpan ClosePatience = TimeSpan.FromSeconds(5);
+
+        private bool TooSlowToScan(double now)
+        {
+            if (Scanning || !_smm.Slow)
+            {
+                _slowSince = null;
+                return false;
+            }
+            _slowSince = _slowSince ?? now;
+            if (now - _slowSince >= SlowPatience)
+            {
+                _scanner = null;
+                Tell("This laptop's BIOS is slow: it stops everything for about " + Math.Round(_smm.CallSeconds * 1000) + " milliseconds whenever it is asked about the fans. " +
+                    "So the plugin asks only every few seconds, and does not measure the fans. They run at the speeds that the BIOS lists.");
+            }
+            return true;
+        }
+
+        public void Close() => TryClose();
+
+        /// <summary>False if the plugin is stuck in a call to the BIOS. Then nothing can be done, and FanControl must not get stuck as well.</summary>
+        private bool TryClose()
         {
             // All under one lock, so that no update gets in between and takes the fans again.
-            lock (_lock)
+            if (!Monitor.TryEnter(_lock, ClosePatience))
+            {
+                Log("A call to the BIOS hangs, so the fans could not be given back. The next start makes up for it.");
+                return false;
+            }
+            try
             {
                 if (_hw != null)
                     LetGo();
                 SaveHeat();
                 CloseSmm();
+                return true;
             }
+            finally { Monitor.Exit(_lock); }
         }
 
         public void Dispose() => Close();
@@ -180,6 +260,12 @@ namespace FanControl.DellWmiPlugin
             _scanner = null;
             _marked = false;
             _smooth = _store.SmoothWanted;
+            if (!_machine.Known)
+            {
+                UsePlansFrom(null);
+                Tell("The Dell WMI plugin can't find out which model this laptop is. Some need other commands than the rest, so it only shows the fans here and doesn't control them. Restarting FanControl may help.");
+                return;
+            }
             _taken = _store.WasTaken;
             if (_taken)
             {
@@ -386,7 +472,7 @@ namespace FanControl.DellWmiPlugin
                 }
                 catch (Exception ex)
                 {
-                    Log("Setting fan " + (fan.Index + 1) + " failed: " + ex.Message);
+                    LogRarely("set", "Setting fan " + (fan.Index + 1) + " failed: " + ex.Message);
                 }
             }
         }
@@ -462,6 +548,35 @@ namespace FanControl.DellWmiPlugin
         private void Log(string message)
         {
             try { _logger?.Log("[Dell WMI] " + message); } catch { }
+        }
+
+        private sealed class Repeated
+        {
+            public double At;
+            public int Skipped;
+        }
+
+        private const double LogAgainSeconds = 1800;
+
+        /// <summary>For what may go wrong every second, all night long.</summary>
+        private void LogRarely(string what, string message)
+        {
+            double now = _clock();
+            Repeated last;
+            if (_repeated.TryGetValue(what, out last) && now - last.At < LogAgainSeconds)
+            {
+                last.Skipped++;
+                return;
+            }
+            Log(message + (last?.Skipped > 0 ? " (" + last.Skipped + " more times since the last such line)" : ""));
+            _repeated[what] = new Repeated { At = now };
+        }
+
+        /// <summary>The trouble is over, so the next one is news again.</summary>
+        private void LogNow(string message, string what)
+        {
+            Log(message);
+            _repeated.Remove(what);
         }
 
         private void Tell(string message)

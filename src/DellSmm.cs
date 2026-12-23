@@ -24,6 +24,7 @@ namespace FanControl.DellWmiPlugin
 
         private readonly object _lock = new object();
         private ManagementObject _instance;
+        private ManagementBaseObject _input; // asking WMI for an empty one takes a round trip of its own
 
         /// <exception cref="NotSupportedException">This machine does not have the interface.</exception>
         /// <exception cref="UnauthorizedAccessException">It may, but only an administrator can use it.</exception>
@@ -65,24 +66,22 @@ namespace FanControl.DellWmiPlugin
                 if (obj == null)
                     return false;
 
-                using (ManagementBaseObject inParams = obj.GetMethodParameters("Execute"))
-                {
-                    inParams["EaxLen"] = 4u;
-                    inParams["EaxVal"] = BitConverter.GetBytes(eax);
-                    inParams["EbxLen"] = 4u;
-                    inParams["EbxVal"] = BitConverter.GetBytes(ebx);
-                    inParams["EcxLen"] = 4u;
-                    inParams["EcxVal"] = BitConverter.GetBytes(0u);
-                    inParams["EdxLen"] = 4u;
-                    inParams["EdxVal"] = BitConverter.GetBytes(0u);
+                var input = _input ?? (_input = obj.GetMethodParameters("Execute"));
+                input["EaxLen"] = 4u;
+                input["EaxVal"] = BitConverter.GetBytes(eax);
+                input["EbxLen"] = 4u;
+                input["EbxVal"] = BitConverter.GetBytes(ebx);
+                input["EcxLen"] = 4u;
+                input["EcxVal"] = BitConverter.GetBytes(0u);
+                input["EdxLen"] = 4u;
+                input["EdxVal"] = BitConverter.GetBytes(0u);
 
-                    using (ManagementBaseObject outParams = obj.InvokeMethod("Execute", inParams, null))
-                    {
-                        if (outParams == null)
-                            return false;
-                        eaxOut = ReadReg(outParams["EaxVal"]);
-                        edxOut = ReadReg(outParams["EdxVal"]);
-                    }
+                using (ManagementBaseObject output = obj.InvokeMethod("Execute", input, null))
+                {
+                    if (output == null)
+                        return false;
+                    eaxOut = ReadReg(output["EaxVal"]);
+                    edxOut = ReadReg(output["EdxVal"]);
                 }
             }
 
@@ -105,11 +104,10 @@ namespace FanControl.DellWmiPlugin
         {
             lock (_lock)
             {
-                if (_instance != null)
-                {
-                    _instance.Dispose();
-                    _instance = null;
-                }
+                _input?.Dispose();
+                _input = null;
+                _instance?.Dispose();
+                _instance = null;
             }
         }
     }

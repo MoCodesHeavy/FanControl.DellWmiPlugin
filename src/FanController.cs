@@ -13,6 +13,7 @@ namespace FanControl.DellWmiPlugin
         private const double HeldDriftSeconds = 10;
         private const double StopSeconds = 60;      // a fan may take most of a minute to stop, and reports a stage until then
         private const int MaxHoldFailures = 3;
+        private const int WatchPolls = 10;          // after setting a stage, and while something looks wrong
         private const double StrandedSeconds = 10;
         private const double SmoothRestSeconds = 600;
         private const double GoodHoldSeconds = 600; // one that lasted this long proves that holding works
@@ -179,6 +180,7 @@ namespace FanControl.DellWmiPlugin
                 c.Refused = done ? null : wanted[c];
                 c.DriftingSince = null;
                 c.SetAt = now;
+                c.Fan.Watched = WatchPolls;
             }
             foreach (var c in changed.Where(c => wanted[c].Smooth))
             {
@@ -252,6 +254,8 @@ namespace FanControl.DellWmiPlugin
                     : c.Fan.State.HasValue && c.Fan.State != level.ReadsAs && c.Fan.State != level.Stage
                         && !(level.Stage == 0 && _now - c.SetAt < StopSeconds);
                 c.DriftingSince = off ? c.DriftingSince ?? _now : (double?)null;
+                if (off)
+                    c.Fan.Watched = WatchPolls;
                 if (!off || _now - c.DriftingSince.Value < (level.Held ? HeldDriftSeconds : DriftSeconds))
                     continue;
 

@@ -37,6 +37,8 @@ namespace FanControl.DellWmiPlugin
         public static BiosSwitch For(string model)
         {
             model = (model ?? "").Trim();
+            if (model.StartsWith("Dell ", StringComparison.OrdinalIgnoreCase))
+                model = model.Substring(5).Trim();
             return Array.Exists(AlternateModels, m => string.Equals(m, model, StringComparison.OrdinalIgnoreCase))
                 ? Alternate : Standard;
         }

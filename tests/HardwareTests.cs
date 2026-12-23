@@ -47,9 +47,47 @@ namespace FanControl.DellWmiPlugin.Tests
         public void Plain_rpm_is_recognised_without_a_list()
         {
             var hw = new FanHardware(new SimLaptop { ListsNothing = true }, BiosSwitch.Standard);
-            hw.Poll();
+            for (int i = 0; i < 3; i++)
+                hw.Poll();
             Assert.InRange(hw.Fans[0].Rpm.Value, 3100, 3300);
         }
+
+        [Fact]
+        public void One_absurd_reading_does_not_change_how_a_fan_is_read()
+        {
+            var sim = new SimLaptop { ListsNothing = true, Units = 30 };
+            var hw = new FanHardware(sim, BiosSwitch.Standard);
+            hw.Poll();
+            Assert.InRange(hw.Fans[0].Rpm.Value, 3000, 3300);
+            sim.Reading = i => 0x4000;
+            hw.Poll();
+            Assert.Null(hw.Fans[0].Rpm);
+            sim.Reading = i => null;
+            hw.Poll();
+            Assert.InRange(hw.Fans[0].Rpm.Value, 3000, 3300);
+        }
+
+        [Fact]
+        public void Impossible_speeds_are_not_shown()
+        {
+            var sim = new SimLaptop { Reading = i => i == 1 ? 40000 : (double?)null };
+            var hw = new FanHardware(sim, BiosSwitch.Standard);
+            for (int i = 0; i < 9; i++)
+                hw.Poll();
+            Assert.Null(hw.Fans[1].Rpm);
+            Assert.NotNull(hw.Fans[0].Rpm);
+        }
+
+        [Fact]
+        public void Towers_have_more_fans_and_skip_numbers()
+        {
+            var hw = new FanHardware(new SimLaptop(5) { Numbers = new[] { 0, 2, 3, 5, 6 } }, BiosSwitch.Standard);
+            Assert.Equal(new[] { 0, 2, 3, 5, 6 }, hw.Fans.Select(f => f.Index));
+        }
+
+        [Fact]
+        public void Bios_that_answers_for_any_fan_number_does_not_invent_more_than_four() =>
+            Assert.InRange(new FanHardware(new SimLaptop(2) { AnswersAnyFan = true }, BiosSwitch.Standard).Fans.Count, 2, 4);
 
         [Fact]
         public void Reading_never_writes()
@@ -65,6 +103,7 @@ namespace FanControl.DellWmiPlugin.Tests
         [Theory]
         [InlineData("XPS 13 7390", "34A3/35A3")]
         [InlineData("latitude 5480 ", "34A3/35A3")]
+        [InlineData("Dell G5 5505", "34A3/35A3")]
         [InlineData("Latitude 5540", "30A3/31A3")]
         [InlineData("Inspiron 13 5320", "30A3/31A3")]
         [InlineData(null, "30A3/31A3")]

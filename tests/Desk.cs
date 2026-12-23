@@ -52,6 +52,11 @@ namespace FanControl.DellWmiPlugin.Tests
         public bool HasMeter = true, MeterBroken;
         public DateTime Today = new DateTime(2027, 1, 10);
         public double TopRpm;
+        /// <summary>How the plugin gets its connection to the BIOS, and what it finds out about the laptop.</summary>
+        public Func<ISmm> Open;
+        public Func<Machine> Identify = () => new Machine("Latitude 5540", "1.33.0");
+        /// <summary>Seconds the plugin made FanControl wait at the start.</summary>
+        public double Waited;
         private double _watts;
         private DellWmiPlugin _plugin;
 
@@ -79,13 +84,21 @@ namespace FanControl.DellWmiPlugin.Tests
             ControlSensors.Clear();
             FanSensors.Clear();
             TempSensors.Clear();
-            _plugin = new DellWmiPlugin(this, this, () => Sim, () => new Machine("Latitude 5540", "1.33.0"), Folder, () => Sim.Time,
-                () => HasMeter ? new Meter { Desk = this } : null, () => Today);
+            _plugin = new DellWmiPlugin(this, this, Open ?? (() => Sim), Identify, Folder, () => Sim.Time,
+                () => HasMeter ? new Meter { Desk = this } : null, () => Today, seconds => Waited += seconds);
             _plugin.Initialize();
             _plugin.Load(this);
         }
 
+        /// <summary>A laptop that is not to be scanned: the speeds its BIOS lists are true.</summary>
+        public Desk NoScan()
+        {
+            File.WriteAllText(Path.Combine(Folder, "DellWmi.scan.interrupted"), "Stage 1");
+            return this;
+        }
+
         public void Close() => _plugin.Close();
+        public void Update() => _plugin.Update();
 
         public IPluginSensor Sensor(string name) => TempSensors.Single(s => s.Name == name);
         public bool Has(string name) => TempSensors.Any(s => s.Name == name);
