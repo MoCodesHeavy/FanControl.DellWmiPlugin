@@ -39,6 +39,16 @@ namespace FanControl.DellWmiPlugin.Tests
             Assert.Equal(2500, sim.Rpm(0), 1.0);
         }
 
+        [Fact]
+        public void Part_that_is_hot_from_the_start_is_believed_until_it_proves_to_be_stuck()
+        {
+            var sim = new SimLaptop(1) { Others = { [0] = t => 101 } };
+            var rig = Scanned(sim).Ask(38).Run(12);
+            Assert.Equal(6600, sim.Rpm(0), 1.0);
+            rig.Run(60);
+            Assert.Equal(2500, sim.Rpm(0), 1.0);
+        }
+
         // Seen on an XPS 9500: the fastest stage gives 4800 RPM, but the BIOS itself goes up to 5390.
         [Fact]
         public void Bios_that_can_blow_harder_gets_the_fans_when_full_speed_is_not_enough()
@@ -181,6 +191,38 @@ namespace FanControl.DellWmiPlugin.Tests
         }
 
         // ---- being told ----------------------------------------------------------
+
+        [Fact]
+        public void User_hears_once_about_a_fan_that_died()
+        {
+            var sim = new SimLaptop(2);
+            using (var d = new Desk(sim).NoScan())
+            {
+                d.Start();
+                d.Run(60, Idle, () => 100);
+                sim.DeadFans.Add(1);
+                d.Run(2 * 3600, Idle, () => 100);
+                Assert.Contains("Fan 2", d.Said());
+                Assert.Single(d.Dialogs);
+            }
+        }
+
+        [Fact]
+        public void Slow_bios_is_asked_again_at_once_if_something_seems_too_hot()
+        {
+            double gpu = 60;
+            var sim = new SimLaptop(1) { CallSeconds = 0.5, Others = { [0] = t => gpu } };
+            using (var d = new Desk(sim).NoScan())
+            {
+                d.Start();
+                d.Run(120, Idle, () => 0);
+                gpu = 97;
+                double from = sim.Time;
+                while (sim.Rpm(0) < 4000 && sim.Time - from < 100)
+                    d.Run(1, Idle, () => 0);
+                Assert.InRange(sim.Time - from, 0, 22); // up to 9 of it until this sensor has its turn
+            }
+        }
 
         [Fact]
         public void User_hears_once_that_the_bios_keeps_its_fans()

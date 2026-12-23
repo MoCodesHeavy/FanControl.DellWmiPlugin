@@ -39,6 +39,8 @@ namespace FanControl.DellWmiPlugin
         public float? Lasting { get; private set; }
         /// <summary>The coolest it has ever been.</summary>
         public float Coolest { get; private set; } = float.PositiveInfinity;
+        public float Warmest { get; private set; } = float.NegativeInfinity;
+        public int Readings { get; private set; }
         private float? _before, _beforeThat;
 
         public void Note(float? value)
@@ -47,8 +49,11 @@ namespace FanControl.DellWmiPlugin
             Lasting = value.HasValue && _before.HasValue && _beforeThat.HasValue ? Math.Min(value.Value, Math.Min(_before.Value, _beforeThat.Value)) : (float?)null;
             _beforeThat = _before;
             _before = Value = value;
+            Readings += value.HasValue ? 1 : 0;
             if (value < Coolest)
                 Coolest = value.Value;
+            if (value > Warmest)
+                Warmest = value.Value;
         }
     }
 
@@ -67,7 +72,9 @@ namespace FanControl.DellWmiPlugin
         private const int StateEvery = 5;            // polls
         private const float WarmTemp = 65;           // °C
         internal const float MovingTemp = 3;
-        private const float NeverCool = 90;          // a sensor that has never been below this is broken, or no thermometer
+        // A sensor that has never been cool is broken or no thermometer, unless it moves and shows what a chip can survive.
+        private const float NeverCool = 90, Alive = 2, Impossible = 115;
+        private const int ProvenStuck = 20;          // readings without the slightest change
 
         private static readonly string[] TempLabels = { "CPU", "GPU", "SODIMM", "Other", "Ambient", "Other" };
 
@@ -94,7 +101,8 @@ namespace FanControl.DellWmiPlugin
         /// Reads the fans and sensors. As every call to the BIOS stops the whole processor for a moment, this normally
         /// leaves out what can wait: cool sensors take turns, and the stages are only looked at now and then.
         /// </summary>
-        public void Poll(bool everything = true)
+        /// <param name="slowly">On a BIOS that takes ages to answer, the fans take turns as well.</param>
+        public void Poll(bool everything = true, bool slowly = false)
         {
             _polls++;
             var turn = Temps.Where(t => !Urgent(t)).OrderBy(t => t.ReadAt).FirstOrDefault();
@@ -105,6 +113,8 @@ namespace FanControl.DellWmiPlugin
             }
             foreach (var fan in Fans)
             {
+                if (slowly && !everything && Fans[_polls % Fans.Count] != fan)
+                    continue;
                 fan.Rpm = ReadRpm(fan);
                 fan.Turned |= fan.Rpm >= SlowestRpm;
                 if (!everything && fan.Watched == 0 && (_polls + fan.Index) % StateEvery != 0)
@@ -121,7 +131,13 @@ namespace FanControl.DellWmiPlugin
         public List<FanChannel> RealFans => Fans.Any(f => f.Turned) ? Fans.Where(f => f.Turned).ToList() : Fans;
 
         /// <summary>Everything but the processor that can get too hot, as far as this laptop has sensors for it.</summary>
-        public IEnumerable<TempChannel> OtherParts => Temps.Where(t => t != CpuTemp && t.Lasting.HasValue && t.Coolest < NeverCool);
+        public IEnumerable<TempChannel> OtherParts => Temps.Where(t => t != CpuTemp && t.Lasting.HasValue && Believable(t));
+
+        /// <summary>True if something seems to be too hot, and only another reading can tell whether it really is.</summary>
+        public bool Alarming => Temps.Any(t => t != CpuTemp && t.Value >= FanController.EmergencyTemp && !(t.Lasting >= FanController.EmergencyTemp) && Believable(t));
+
+        private static bool Believable(TempChannel t) =>
+            t.Coolest < NeverCool || (t.Warmest <= Impossible && (t.Warmest - t.Coolest >= Alive || t.Readings < ProvenStuck));
 
         /// <summary>The temperature of the hottest part; null if nothing can be read.</summary>
         public float? Hottest => OtherParts.Select(t => t.Lasting).Concat(new[] { CpuTemp?.Value }).Max();

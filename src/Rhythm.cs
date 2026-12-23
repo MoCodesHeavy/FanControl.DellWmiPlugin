@@ -17,6 +17,9 @@ namespace FanControl.DellWmiPlugin
         /// <summary>True if the updates have been coming regularly for a while.</summary>
         public bool Regular => _beats >= (_warned ? StillHere : Steady);
 
+        /// <summary>How many times there was a break, or a reason to think so.</summary>
+        public int Breaks { get; private set; }
+
         public void Beat(double now)
         {
             if (_last.HasValue && now - _last.Value > LongestBeat)
@@ -38,6 +41,7 @@ namespace FanControl.DellWmiPlugin
         {
             _beats = 0;
             _warned = false;
+            Breaks++;
         }
     }
 }

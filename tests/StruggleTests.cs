@@ -130,6 +130,39 @@ namespace FanControl.DellWmiPlugin.Tests
         }
 
         [Fact]
+        public void Fan_that_dies_is_reported_and_does_not_cost_the_other_one_its_control()
+        {
+            var rig = Scanned(new SimLaptop()).Ask(74).Run(60);
+            Assert.Null(rig.Control.Broken);
+            rig.Sim.DeadFans.Add(1);
+            rig.Run(1200);
+            Assert.False(rig.Control.LeftAlone);
+            Assert.Equal(4900, rig.Sim.Rpm(0), 1.0);
+            Assert.Same(rig.Hw.Fans[1], rig.Control.Broken);
+            int writes = rig.Sim.Writes.Count;
+            rig.Run(1200);
+            Assert.Equal(writes, rig.Sim.Writes.Count);
+            Assert.InRange(rig.Log.Count, 1, 4);
+
+            rig.Sim.DeadFans.Clear(); // somebody took the cable out of its way
+            rig.Run(60);
+            Assert.Null(rig.Control.Broken);
+            Assert.Equal(4900, rig.Sim.Rpm(1), 1.0);
+        }
+
+        // Without the switch, the BIOS follows a stage only until it thinks of something else. That is still a lot better than nothing.
+        [Theory]
+        [InlineData(3)]
+        [InlineData(6)]
+        public void Bios_that_keeps_the_switch_but_follows_the_stages_is_told_all_the_time(double seconds)
+        {
+            var rig = new ControllerTests.Rig(new SimLaptop { RejectsSwitch = true, ListensFor = seconds }, scan: false) { Light = true };
+            rig.Ask(100).Run(600);
+            Assert.All(Speeds(rig, 1200), rpm => Assert.True(rpm > 4700));
+            Assert.InRange(rig.Log.Count, 0, 3);
+        }
+
+        [Fact]
         public void Repeating_ends_once_it_is_no_longer_needed()
         {
             var rig = Scanned(new SimLaptop());

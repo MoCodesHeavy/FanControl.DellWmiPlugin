@@ -26,6 +26,7 @@ namespace FanControl.DellWmiPlugin.Tests
             public double Manual;
             public int Stage = 1;
             public bool Bios = true;
+            public double OwnUntil = double.NegativeInfinity;
             public readonly Queue<(double When, double Target)> Coming = new Queue<(double, double)>();
             public double? Now;
             public double Lingered;
@@ -40,6 +41,7 @@ namespace FanControl.DellWmiPlugin.Tests
         public OnTake OnTake = OnTake.LastStage;
         public BiosSwitch Switch = BiosSwitch.Standard;
         public bool RejectsSwitch;
+        public double ListensFor;               // seconds for which a stage counts although the BIOS has control
         public bool IgnoresStages;              // accepts everything, changes nothing
         public bool ListsNothing;
         public bool AnswersAnyStage;            // repeats the last listed RPM for made-up stage numbers
@@ -114,7 +116,7 @@ namespace FanControl.DellWmiPlugin.Tests
                 for (int i = 0; i < _fans.Length; i++)
                 {
                     var f = _fans[i];
-                    double target = DeadFans.Contains(i) || (f.Rpm <= 0 && !BiosInControl && f.Manual < StartsFrom) ? 0 : BiosInControl || f.Bios || IgnoresStages ? BiosTarget(Time) : f.Manual;
+                    double target = DeadFans.Contains(i) || (f.Rpm <= 0 && !BiosInControl && f.Manual < StartsFrom) ? 0 : (BiosInControl || f.Bios || IgnoresStages) && Time >= f.OwnUntil ? BiosTarget(Time) : f.Manual;
                     if (Lag > 0)
                     {
                         f.Coming.Enqueue((Time + Lag, target));
@@ -214,11 +216,13 @@ namespace FanControl.DellWmiPlugin.Tests
                     fan.ReadAt = Time;
                     return true;
                 case DellSmm.GetFanState:
-                    eaxOut = StageFromSpeed ? (uint)Enumerable.Range(0, Listed.Length).OrderBy(s => Math.Abs(Listed[s] - fan.Rpm)).First() : (BiosInControl && !HidesTheft) || fan.Bios ? (uint)(BiosStage ?? (fan.Rpm > 0 ? 1 : 0)) : (uint)ReportedStage(fan.Stage);
+                    eaxOut = StageFromSpeed ? (uint)Enumerable.Range(0, Listed.Length).OrderBy(s => Math.Abs(Listed[s] - fan.Rpm)).First() : Time < fan.OwnUntil ? (uint)fan.Stage : (BiosInControl && !HidesTheft) || fan.Bios ? (uint)(BiosStage ?? (fan.Rpm > 0 ? 1 : 0)) : (uint)ReportedStage(fan.Stage);
                     return true;
                 case DellSmm.SetFanState:
                     Writes.Add("fan" + n + "=" + stage);
-                    if (!BiosInControl)
+                    if (BiosInControl && ListensFor > 0)
+                        fan.OwnUntil = Time + ListensFor;
+                    if (!BiosInControl || ListensFor > 0)
                     {
                         fan.Stage = stage;
                         fan.Bios = stage == HandBackStage;

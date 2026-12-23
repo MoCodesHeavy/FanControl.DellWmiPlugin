@@ -98,7 +98,7 @@ namespace FanControl.DellWmiPlugin.Tests
             _sim = new SimLaptop();
             Start();
             Run(300);
-            Assert.Empty(_sim.Writes);
+            Assert.Equal(new[] { "give" }, _sim.Writes); // the one of every start
             _host.ControlSensors[0].Set(100);
             Run(20);
             Assert.Equal(6600, _sim.Rpm(0), 1.0);
@@ -164,7 +164,7 @@ namespace FanControl.DellWmiPlugin.Tests
             _plugin.Close();
             Start();
             Run(300);
-            Assert.Equal(new[] { "give" }, crashed.Writes);
+            Assert.Equal(new[] { "give", "give" }, crashed.Writes); // one per start
             Assert.Single(_host.Dialogs); // said once, not at every start
 
             _plugin.Close();
@@ -252,7 +252,7 @@ namespace FanControl.DellWmiPlugin.Tests
             _sim = Real();
             Start();
             Run(300);
-            Assert.Empty(_sim.Writes); // not scanned a third time
+            Assert.Equal(new[] { "give" }, _sim.Writes); // the one of every start // not scanned a third time
         }
 
         [Fact]
@@ -282,7 +282,7 @@ namespace FanControl.DellWmiPlugin.Tests
             _sim = new SimLaptop();
             Start();
             Run(300);
-            Assert.Empty(_sim.Writes);
+            Assert.Equal(new[] { "give" }, _sim.Writes); // the one of every start
         }
 
         [Theory]
@@ -359,7 +359,7 @@ namespace FanControl.DellWmiPlugin.Tests
             _plugin.Close();
             Start();
             Run(30);
-            Assert.Equal(gives, _sim.Writes.Count(w => w == "give")); // done, so not at every start
+            Assert.Equal(gives + 1, _sim.Writes.Count(w => w == "give")); // the one of every start
         }
 
         [Fact]
@@ -566,7 +566,7 @@ namespace FanControl.DellWmiPlugin.Tests
         }
 
         [Fact]
-        public void Refused_switch_is_repeated_like_in_v1()
+        public void Refused_switch_is_repeated_but_less_and_less_often()
         {
             SkipScan();
             int takes = 0;
@@ -583,7 +583,7 @@ namespace FanControl.DellWmiPlugin.Tests
             _host.Lines.Clear();
             SetAll(100);
             Run(50);
-            Assert.InRange(_sim.Writes.Count(w => w == "fan0=2"), 50, 60); // some BIOSes may listen to the stage alone
+            Assert.InRange(_sim.Writes.Count(w => w == "fan0=2"), 8, 20); // some BIOSes may listen to the stage alone
             Assert.InRange(_host.Lines.Count, 0, 1);
         }
 
@@ -635,7 +635,7 @@ namespace FanControl.DellWmiPlugin.Tests
             Start();
             Assert.DoesNotContain(_host.Lines, l => l.Contains("Ignoring"));
             Run(200);
-            Assert.Empty(_sim.Writes);
+            Assert.Equal(new[] { "give" }, _sim.Writes);
         }
 
         [Fact]

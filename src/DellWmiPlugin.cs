@@ -40,6 +40,7 @@ namespace FanControl.DellWmiPlugin
         private bool _heatFailed;
         private bool _stuckTold;
         private bool _aloneTold;
+        private bool _brokenTold;
         private int _choicesFrom;
         private double _heatSavedAt;
         private double _restUntil;
@@ -47,8 +48,10 @@ namespace FanControl.DellWmiPlugin
         private int _failures;
         private double _failingSince;
         private Rhythm _rhythm = new Rhythm();
+        private int _breaks;
         private IDisposable _sleep;
         private IGuard _guard;
+        private bool _guardTold;
         private readonly Dictionary<string, Repeated> _repeated = new Dictionary<string, Repeated>();
 
         public DellWmiPlugin() : this(null, null) { }
@@ -81,6 +84,7 @@ namespace FanControl.DellWmiPlugin
                     _slowSince = null;
                     _failures = 0;
                     _rhythm = new Rhythm();
+                    _breaks = -1;
                     Connect();
                     _machine = _world.Identify();
                     _hw = new FanHardware(_smm, BiosSwitch.For(_machine.Model));
@@ -174,13 +178,20 @@ namespace FanControl.DellWmiPlugin
                 // A plugin that can't reach the BIOS keeps quiet, so that the guard tries it its own way.
                 if (_failures == 0)
                     _guard?.Beat(!_hw.WithBios);
-                if (started < _restUntil)
+                if (_breaks < 0 && !_hw.WithBios)
+                    _breaks = _rhythm.Breaks; // a curve was quicker than the first update
+                bool interrupted = _rhythm.Breaks != _breaks;
+                if (started < _restUntil && !interrupted)
                     return;
                 try
                 {
-                    if (!_rhythm.Regular)
+                    // Some BIOSes wake up without knowing that the fans are theirs. And at the start, who knows what was before.
+                    if (interrupted && _hw.WithBios && _machine.Known && _hw.Fans.Count > 0)
+                        _hw.BeUnsure();
+                    _breaks = _rhythm.Breaks;
+                    if (interrupted || !_rhythm.Regular)
                         LeaveToBios();
-                    _hw.Poll(Scanning);
+                    _hw.Poll(Scanning, _smm.Slow);
                     if (_failures > 0)
                     {
                         _failures = 0;
@@ -213,7 +224,7 @@ namespace FanControl.DellWmiPlugin
                         WatchHeat(); // so that the autopilots know that they see nothing
                     }
                 }
-                if (_smm.Slow)
+                if (_smm.Slow && !_hw.Alarming)
                     _restUntil = _clock() + Math.Min(LongestRest, RestShare * (_clock() - started));
             }
         }
@@ -269,8 +280,7 @@ namespace FanControl.DellWmiPlugin
         private void LeaveToBios()
         {
             StopScan("the laptop was asleep.");
-            if (!_hw.WithBios)
-                _control.Release();
+            _control.Release();
             ClearMarker();
             NoteWhoHasTheFans();
         }
@@ -337,14 +347,14 @@ namespace FanControl.DellWmiPlugin
             if (_taken)
             {
                 // They may be off, with nobody watching the temperature.
-                _hw.RecoverFromCrash();
+                Recover();
                 Log("FanControl did not close properly last time. " + (_hw.WithBios ? "The fans are back under BIOS control." : "The BIOS does not take its fans back yet; trying on."));
             }
             string step = _store.TakeInterruptedStep();
             if (step != null)
             {
                 if (step != FanScanner.Listening)
-                    _hw.RecoverFromCrash();
+                    Recover();
                 Tell("The last fan scan was cut off during \"" + step + "\". " + (_hw.WithBios ? "The fans are back under BIOS control. " : "") +
                     "The plugin will not scan again by itself.\n\nTo try again, delete this file and restart FanControl:\n" + _store.InterruptedFile +
                     "\n\nIf the laptop froze or restarted during the scan, please report the step named above instead.");
@@ -370,6 +380,13 @@ namespace FanControl.DellWmiPlugin
                 Log("No fan scan, because an earlier one was cut off. Delete " + _store.InterruptedFile + " to allow it.");
             else if (scan == null)
                 _scanner = new FanScanner(_hw, LetGoForScan, Mark, Log, _smooth);
+        }
+
+        private void Recover()
+        {
+            _hw.RecoverFromCrash();
+            if (_hw.WithBios)
+                _breaks = _rhythm.Breaks; // so there is nothing left to be unsure about
         }
 
         /// <summary>A FanControl that was killed earlier may have left the fans at a stage, so the BIOS is told either way.</summary>
@@ -455,6 +472,8 @@ namespace FanControl.DellWmiPlugin
         /// <summary>A scan has its own marker; this one is for the hours and days in which a curve has the fans.</summary>
         private void NoteWhoHasTheFans()
         {
+            if (_hw.WithBios == _guardTold)
+                _guard?.Beat(_guardTold = !_hw.WithBios); // it also gets this with every update, but that may be too late
             bool taken = !Scanning && !_hw.WithBios;
             if (taken != _taken)
                 _store.NoteTaken(_taken = taken);
@@ -565,6 +584,8 @@ namespace FanControl.DellWmiPlugin
         private void LetGo()
         {
             StopScan("FanControl is closing.");
+            if (_breaks >= 0 && _rhythm.Breaks != _breaks && _hw.WithBios && _machine.Known)
+                _hw.BeUnsure(); // it has just woken up
             if (_control != null && !_control.Release())
             {
                 Log("The BIOS does not take its fans back. They stay at full speed until the laptop is restarted.");
@@ -586,6 +607,10 @@ namespace FanControl.DellWmiPlugin
                 Tell("This laptop's BIOS does not let go of its fans: it takes them back at once, whatever the plugin does. So it keeps them for now, and they run as they would without FanControl. " +
                     "The plugin tries again every now and then.\n\nSome laptops have a BIOS setting for this, for example \"Fan Control Override\" or a thermal mode. Another program that controls the fans, such as Dell Power Manager, Alienware Command Center or a second Dell plugin, can also be the reason.");
             _aloneTold |= _control.LeftAlone;
+            if (_control.Broken != null && !_brokenTold)
+                Tell("Fan " + (_control.Broken.Index + 1) + " does not turn any more, although the plugin has told it to several times. It may be blocked or broken. " +
+                    "Please have a look at it soon: without it, the laptop gets hotter and slower.");
+            _brokenTold |= _control.Broken != null;
         }
 
         // ---- housekeeping --------------------------------------------------------

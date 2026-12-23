@@ -7,7 +7,7 @@ namespace FanControl.DellWmiPlugin
     /// <summary>Turns the percentages FanControl asks for into fan levels, and keeps them there.</summary>
     internal sealed class FanController
     {
-        private const float EmergencyTemp = 95;    // °C: top speed regardless of the curve...
+        internal const float EmergencyTemp = 95;    // °C: top speed regardless of the curve...
         private const float EmergencyOverTemp = 90; // ...until it has cooled down to this
         private const double RescueAfter = 15;      // seconds that full speed gets to help before the BIOS may try...
         private const float RescuedTemp = 85;       // ...until it has cooled down to this...
@@ -21,6 +21,7 @@ namespace FanControl.DellWmiPlugin
         private const double PushSeconds = 4;
         private const double BarredSeconds = 600;
         private const int MaxRefusals = 5;          // in a row
+        private const double FollowSeconds = 1.5, LongestAsk = 60;
         private const double ShortestPeace = 1800, LongestPeace = 4 * 3600;
         private const double StopSeconds = 60;      // a fan may take most of a minute to stop, and reports a stage until then
         private const int MaxHoldFailures = 3;
@@ -42,6 +43,10 @@ namespace FanControl.DellWmiPlugin
             public double SetAt;
             /// <summary>True if it has been where it should be since then.</summary>
             public bool Obeyed;
+            /// <summary>True if it does not turn whatever is sent, although others do: it is broken, or not there at all.</summary>
+            public bool Dead;
+            /// <summary>True if it has run as it should at some time.</summary>
+            public bool Ran;
             /// <summary>The fastest it has been seen at its top stage.</summary>
             public float TopSeen;
             public Struggle Struggle;
@@ -63,6 +68,8 @@ namespace FanControl.DellWmiPlugin
         private bool _inControl;
         private bool _emergency;
         private bool _refusalLogged;
+        private int _refusedTakes;
+        private double _askAgainAt;
         private double? _strandedSince;
         private IEnumerator<bool> _hold;
         private List<SpeedHold.Target> _holdTargets;
@@ -108,6 +115,9 @@ namespace FanControl.DellWmiPlugin
 
         /// <summary>True if the BIOS has been refusing to take its fans back, and they were set to full speed instead.</summary>
         public bool Stranded { get; private set; }
+
+        /// <summary>A fan that used to run and can't be made to turn any more; null if all is well.</summary>
+        public FanChannel Broken { get; private set; }
 
         /// <summary>True while the BIOS has the fans because full speed was not enough.</summary>
         public bool Rescuing => _rescuedSince.HasValue;
@@ -203,6 +213,9 @@ namespace FanControl.DellWmiPlugin
                 }
                 return;
             }
+            // A BIOS that never hands over is asked less and less often, but told at once if something changes.
+            if (!_inControl && _now < _askAgainAt && _channels.All(c => wanted[c] == (c.Applied ?? c.Refused)))
+                return;
             if (_hold != null)
             {
                 // Cut off halfway: the BIOS may have control at this moment, and the other fans may be mid-swing.
@@ -212,6 +225,7 @@ namespace FanControl.DellWmiPlugin
 
             if (!_inControl)
             {
+                bool follows = _hw.RealFans.All(f => For(f).Applied != null && (f.State == For(f).Applied.Stage || f.State == For(f).Applied.ReadsAs));
                 foreach (var c in _channels)
                     c.Applied = null; // so that a call failing below is made up for at the next update
                 // If refused, the stages are sent all the same, as some BIOSes may listen to them, and all is repeated
@@ -220,6 +234,9 @@ namespace FanControl.DellWmiPlugin
                 if (!_inControl && !_refusalLogged)
                     _log("The BIOS rejected the command that hands over fan control.");
                 _refusalLogged = !_inControl;
+                _refusedTakes = _inControl ? 0 : _refusedTakes + 1;
+                // Some BIOSes keep the switch to themselves, and still follow a stage until they think of something else.
+                _askAgainAt = _refusedTakes < MaxRefusals ? 0 : _now + (follows ? FollowSeconds : Math.Min(LongestAsk, _refusedTakes));
                 changed = _channels;
             }
 
@@ -403,10 +420,15 @@ namespace FanControl.DellWmiPlugin
         private void CheckStage(Channel c, FanLevel level)
         {
             var fan = c.Fan;
+            if (c.Dead && fan.Stands)
+                return;
+            if (c.Dead && Broken == fan)
+                Broken = null;
+            c.Dead = false;
             bool wrongStage = fan.State.HasValue && fan.State != level.ReadsAs && fan.State != level.Stage && !c.AcceptedStages.Contains(fan.State.Value)
                 && !(level.Stage == 0 && _now - c.SetAt < StopSeconds);
             float accepted, miss = 0;
-            if (c.Plan.Measured && fan.Rpm.HasValue)
+            if (c.Plan.KnowsSpeeds && fan.Rpm.HasValue)
             {
                 miss = Math.Abs(fan.Rpm.Value - level.Rpm);
                 if (c.AcceptedRpm.TryGetValue(level, out accepted))
@@ -431,6 +453,7 @@ namespace FanControl.DellWmiPlugin
             else
             {
                 c.Obeyed = true;
+                c.Ran |= c.Plan.KnowsSpeeds && level.Rpm > 0 && fan.Rpm.HasValue;
                 c.Struggle.Calm(_now);
             }
             if (_now - c.WrongStageSince >= DriftSeconds || _now - c.WrongSpeedSince >= (stands ? StandstillSeconds : WrongSpeedSeconds))
@@ -451,13 +474,15 @@ namespace FanControl.DellWmiPlugin
                     c.PushUntil = _now + PushSeconds; // an old fan may need more to start than to keep going
                 _inControl = false;
             }
-            else if (!_hw.RealFans.Contains(c.Fan))
+            else if (c.Fan.Stands && _hw.Fans.Any(f => f.Rpm.HasValue && !f.Stands))
             {
-                c.AcceptedStages.Add(c.Fan.State.Value);
+                c.Dead = true;
                 c.Struggle.Settle();
-                _log("Fan " + (c.Fan.Index + 1) + " has never turned, so it is probably not there. Its stage does not matter any more.");
+                if (c.Ran)
+                    Broken = c.Fan;
+                _log("Fan " + (c.Fan.Index + 1) + (c.Ran ? " does not turn any more, whatever the plugin does." : " has never turned, so it is probably not there."));
             }
-            else if (!wrongStage || (c.Plan.Measured && !wrongSpeed && c.Fan.Rpm.HasValue))
+            else if (!wrongStage || (c.Plan.KnowsSpeeds && !wrongSpeed && c.Fan.Rpm.HasValue))
             {
                 // Either the speed or the stage is right, so this is simply how this fan is by now.
                 if (wrongStage)
@@ -465,8 +490,8 @@ namespace FanControl.DellWmiPlugin
                 if (wrongSpeed)
                 {
                     c.AcceptedRpm[level] = c.Fan.Rpm.Value;
-                    _log("Fan " + (c.Fan.Index + 1) + " runs at " + Math.Round(c.Fan.Rpm.Value) + " RPM instead of the " + Math.Round(level.Rpm) + " measured by the scan, and nothing changes that. " +
-                        "To measure it again, delete " + ScanStore.ScanFileName + " and restart FanControl.");
+                    _log("Fan " + (c.Fan.Index + 1) + " runs at " + Math.Round(c.Fan.Rpm.Value) + " RPM instead of " + Math.Round(level.Rpm) + ", and nothing changes that." +
+                        (c.Plan.Measured ? " To measure it again, delete " + ScanStore.ScanFileName + " and restart FanControl." : ""));
                 }
                 c.Struggle.Settle();
             }

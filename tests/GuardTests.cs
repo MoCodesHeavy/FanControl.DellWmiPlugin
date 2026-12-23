@@ -15,7 +15,7 @@ namespace FanControl.DellWmiPlugin.Tests
         private static double Idle(int second) => 8;
 
         /// <summary>The guard's own logic, without the process and the pipe in between.</summary>
-        private sealed class NextDoor : IGuard
+        internal sealed class NextDoor : IGuard
         {
             public readonly Watchdog Dog;
             public bool Reached = true;
@@ -92,9 +92,9 @@ namespace FanControl.DellWmiPlugin.Tests
                 Assert.False(d.Sim.BiosInControl);
                 Seconds(d, guard, 30);
                 Assert.True(d.Sim.BiosInControl);
-                Assert.Equal(1, d.Sim.Writes.Count(w => w == "give"));
+                Assert.Equal(2, d.Sim.Writes.Count(w => w == "give")); // one at the start, one now
                 Seconds(d, guard, 600);
-                Assert.Equal(1, d.Sim.Writes.Count(w => w == "give"));
+                Assert.Equal(2, d.Sim.Writes.Count(w => w == "give")); // one at the start, one now
                 d.Run(20, Idle, () => 100);
                 Assert.False(d.Sim.BiosInControl);
                 Assert.Equal(4900, d.Sim.Rpm(0), 1.0);

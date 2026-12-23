@@ -47,6 +47,9 @@ namespace FanControl.DellWmiPlugin
         /// <summary>True if the speeds were measured on this laptop, rather than listed by its BIOS.</summary>
         public bool Measured { get; private set; }
 
+        /// <summary>True if there is any idea of how fast each level is.</summary>
+        public bool KnowsSpeeds => Top.Rpm > 0;
+
         public FanLevel Top => Levels[Levels.Count - 1];
 
         public FanLevel Pick(float percent)
