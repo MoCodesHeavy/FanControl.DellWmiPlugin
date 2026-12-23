@@ -28,7 +28,7 @@ namespace FanControl.DellWmiPlugin
 
         public readonly HeatModel Model;
         public readonly CoolingHealth Health;
-        public readonly IReadOnlyList<Autopilot> Pilots = new[] { new Autopilot("Quiet", 80), new Autopilot("Balanced", 70), new Autopilot("Cool", 60) };
+        public readonly IReadOnlyList<Autopilot> Pilots = new[] { new Autopilot("Quiet", 80), new Autopilot("Balanced", 70), new Autopilot("Cool", 60), new Autopilot("Ultra", 50, true) };
 
         /// <param name="meter">Null if this laptop doesn't say how much power it draws.</param>
         /// <param name="memory">What <see cref="Write"/> gave last time, or null.</param>
@@ -81,18 +81,18 @@ namespace FanControl.DellWmiPlugin
             _strongest = Math.Max(Math.Max(LeastBurst, _fastLoad), gap ? _strongest : _strongest * Math.Exp(-seconds / BurstMemory));
             Forecast = knows ? Model.Walk(Model.Now.Value, (float)_fastLoad, air.Value, ForecastSeconds).Temp : temp;
 
-            Autopilot.Outlook outlook = knows ? (percent, calm) => Highest(airAt(percent), calm) : (Autopilot.Outlook)null;
             foreach (var p in Pilots)
-                p.Tick(now, temp.Value, (float)_trend, outlook, choices, asked != null && p.Percent != null && Math.Abs(asked.Value - p.Percent.Value) < 3);
+                p.Tick(now, temp.Value, (float)_trend, knows ? (percent, calm) => Highest(airAt(percent), calm, p.Eager) : (Autopilot.Outlook)null, choices, asked != null && p.Percent != null && Math.Abs(asked.Value - p.Percent.Value) < 3);
         }
 
         /// <summary>
         /// The fans can't help the chip in a burst, that is over too soon. All they can do is keep the heatsink cool enough
         /// for the next one, so there is always room for one as strong as any in the last hours.
         /// </summary>
-        private float Highest(float air, bool calm)
+        /// <param name="eager">Takes every burst for lasting work, so it needs no room for one.</param>
+        private float Highest(float air, bool calm, bool eager)
         {
-            double watts = calm ? Math.Max(_load, _calmLoad) : _load, step = (calm ? Calm : Soon) / 3.0;
+            double watts = calm ? Math.Max(_load, _calmLoad) : eager ? Math.Max(_load, _fastLoad) : _load, step = (calm ? Calm : Soon) / 3.0;
             var state = Model.Now.Value;
             float highest = 0;
             for (int i = 0; i < 3; i++)
@@ -100,7 +100,7 @@ namespace FanControl.DellWmiPlugin
                 state = Model.Walk(state, (float)watts, air, step);
                 highest = Math.Max(highest, state.Temp);
             }
-            return Math.Max(highest, Model.Walk(state, (float)_strongest, air, BurstSeconds).Temp - BurstAllowance + (calm ? BurstMargin - Autopilot.MarginSlower : 0));
+            return eager ? highest : Math.Max(highest, Model.Walk(state, (float)_strongest, air, BurstSeconds).Temp - BurstAllowance + (calm ? BurstMargin - Autopilot.MarginSlower : 0));
         }
 
         private static double Follow(double old, double value, double seconds, double over, bool afresh) =>

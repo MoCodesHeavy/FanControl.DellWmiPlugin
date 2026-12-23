@@ -135,10 +135,11 @@ The autopilot looks ahead. It reads how much power the processor draws, which Wi
 | Dell Autopilot Quiet | 80 °C, short bursts up to about 92 °C | Silence. The fan is often off |
 | **Dell Autopilot Balanced** | 70 °C, short bursts up to about 80 °C | Most people |
 | Dell Autopilot Cool | 60 °C, short bursts up to about 75 °C | A cool laptop. The fan runs most of the time |
+| Dell Autopilot Ultra | As cool as the fan can keep it. It aims for 50 °C | Heavy work and gaming, if you don't mind the noise. The fan never stops, goes to full speed at the first sign of work and slows down late |
 
 3. Use that curve for the fan. Your old curve stays in the list, so you can switch back at any time.
 
-The sensor's value is not a temperature but the fan percentage the autopilot wants. If the laptop does more work than its fan can cool, it gets hotter than the target with any setting. The fan then runs at full speed.
+The sensor's value is not a temperature but the fan percentage the autopilot wants. If the laptop does more work than its fan can cool, it gets hotter than the target with any setting, Ultra included. The fan then runs at full speed.
 
 It needs a few minutes of use to learn the basics and keeps learning after that. Until then, and on laptops that don't report their power, it goes by the temperature and its trend, like a careful curve.
 

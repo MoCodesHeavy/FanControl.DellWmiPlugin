@@ -27,10 +27,11 @@ It checks itself: every five seconds it starts a forecast, lets it run for 30 se
 - **Slower** in small steps, if a slower speed is enough for 150 seconds with 3 °C to spare, and not within 20 seconds of a raise.
 - **Bursts:** fans can't help the chip in a burst. They can only keep the heatsink cool enough for the next one. So it also asks what the strongest burst of the last hours would do for 15 seconds, and allows that 12 °C over the target.
 - **Trim:** if it stays over the target although the forecast says it shouldn't, it aims lower, by up to 10 °C.
+- **Ultra** is the exception to most of this. It aims for 50 °C, never lets the fan stop, takes every burst for lasting work (power over 5 seconds instead of 15) and waits a minute after a raise before it slows down. In the made-up laptops it stays within 4 °C of a fan that always runs at full speed.
 - **Without a forecast:** a ramp from 18 °C below the target to 4 °C above, with a longer rest before slowing down.
 - **Full speed** at 10 °C over the target, at 90 °C, or without a temperature.
 
-The three autopilots are offered as temperature sensors whose value is the wanted percentage. That way they are used only by those who choose them, and FanControl stays in charge. The value is never 0, because 0 usually means "no reading".
+The four autopilots are offered as temperature sensors whose value is the wanted percentage. That way they are used only by those who choose them, and FanControl stays in charge. The value is never 0, because 0 usually means "no reading".
 
 A real fan takes its time to stop: the Latitude's needs 36 seconds from full speed and lingers at 1,980 RPM on the way. The check for a BIOS that took the fans back allows a minute for that.
 

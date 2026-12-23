@@ -63,6 +63,7 @@ namespace FanControl.DellWmiPlugin.Tests
         [InlineData("Quiet", 80, 0)]
         [InlineData("Balanced", 70, 1000)]
         [InlineData("Cool", 60, 2000)]
+        [InlineData("Ultra", 50, 3000)]
         public void Autopilot_copes_with_laptops_it_has_never_seen(string pilot, double target, int firstSeed)
         {
             const int laptops = 50;
@@ -104,7 +105,8 @@ namespace FanControl.DellWmiPlugin.Tests
                     if (end > allowed)
                         problems.Add(l.Name + ": steady work at " + end.ToString("0.0") + " C, possible is " + l.AtBest.ToString("0.0"));
                     // One mode's bursts may go over its target, but never near the point where the chip protects itself.
-                    if (d.Temps.Max() > Math.Max(target + 16, loud.Max() + 10))
+                    // Ultra has to stay close to what a fan at full speed all the time would do.
+                    if (d.Temps.Max() > (pilot == "Ultra" ? Math.Max(target + 10, loud.Max() + 4) : Math.Max(target + 16, loud.Max() + 10)))
                     {
                         int at = d.Temps.IndexOf(d.Temps.Max());
                         problems.Add(l.Name + ": reached " + d.Temps.Max().ToString("0") + " C after " + at + " s, at full speed " + loud[at].ToString("0") + ", most " + loud.Max().ToString("0") + "; " + watts[at].ToString("0") + " W, idle " + l.Idle.ToString("0") +

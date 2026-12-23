@@ -20,6 +20,7 @@ namespace FanControl.DellWmiPlugin
         internal const float MarginSlower = 3;
         private const float MarginOff = 4;
         private const double RestAfterRaise = 20, RestAfterStart = 60, SecondsPerStep = 4;
+        private const double EagerRest = 60;
         private const double RestInDoubt = 90;     // without a forecast
         private const float MaxTrim = 10;
         private const double TrendAhead = 5;       // seconds; further, and every short burst looks like the end of the world
@@ -27,15 +28,18 @@ namespace FanControl.DellWmiPlugin
 
         public readonly string Name;
         public readonly float Target;
+        /// <summary>Cooling comes first: it never lets the fan stop, takes the first sign of work seriously and slows down late.</summary>
+        public readonly bool Eager;
 
         private float _trim;
         private double? _last;
         private double _raised = double.NegativeInfinity, _started = double.NegativeInfinity, _lowered = double.NegativeInfinity;
 
-        public Autopilot(string name, float target)
+        public Autopilot(string name, float target, bool eager = false)
         {
             Name = name;
             Target = target;
+            Eager = eager;
         }
 
         /// <summary>What it asks the fans for; null until it has seen a temperature.</summary>
@@ -52,6 +56,8 @@ namespace FanControl.DellWmiPlugin
         {
             double seconds = Math.Max(0, Math.Min(5, now - (_last ?? now)));
             _last = now;
+            if (Eager && choices.Count > 1)
+                choices = choices.Skip(1).ToList();
             int top = choices[choices.Count - 1];
 
             // Whatever the forecast gets wrong in the long run shows up as a temperature over the target.
@@ -85,7 +91,7 @@ namespace FanControl.DellWmiPlugin
                 return;
             }
             // Slower in small steps, and never so soon that it has to be taken back.
-            if (enough >= Percent || now - _raised < (outlook != null ? RestAfterRaise : RestInDoubt) || now - _lowered < SecondsPerStep)
+            if (enough >= Percent || now - _raised < (outlook == null ? RestInDoubt : Eager ? EagerRest : RestAfterRaise) || now - _lowered < SecondsPerStep)
                 return;
             int next = choices.Last(c => c < Percent);
             if (next < enough || (next == choices[0] && now - _started < RestAfterStart))

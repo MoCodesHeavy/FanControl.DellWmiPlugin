@@ -12,7 +12,7 @@ namespace FanControl.DellWmiPlugin.Tests
         private readonly ITestOutputHelper _output;
         public AutopilotTests(ITestOutputHelper output) { _output = output; }
 
-        private const string Quiet = "Dell Autopilot Quiet", Balanced = "Dell Autopilot Balanced", Cool = "Dell Autopilot Cool";
+        private const string Quiet = "Dell Autopilot Quiet", Balanced = "Dell Autopilot Balanced", Cool = "Dell Autopilot Cool", Ultra = "Dell Autopilot Ultra";
 
         /// <summary>The curve in use on the real laptop: 34 to 60 °C, 0 to 100%.</summary>
         private static Func<float?> OwnCurve(Desk d) => () => Math.Max(0, Math.Min(100, (d.Sensor("Dell CPU 1").Value.Value - 34) / 26 * 100));
@@ -105,6 +105,44 @@ namespace FanControl.DellWmiPlugin.Tests
                     foreach (var d in new[] { quiet, balanced, cool })
                         Assert.True(d.Swings() <= own.Swings(), d.Swings() + " swings against " + own.Swings());
                 }
+            }
+        }
+
+        /// <summary>For those who want it cool and don't mind the noise.</summary>
+        [Theory]
+        [InlineData(true, true)]
+        [InlineData(false, true)]
+        [InlineData(true, false)]
+        public void Ultra_keeps_it_cooler_than_anything_else_and_reacts_at_once(bool smooth, bool meter)
+        {
+            Desk Spend(Func<Desk, Func<float?>> curve)
+            {
+                var d = new Desk(smooth) { HasMeter = meter };
+                d.Start();
+                Learn(d);
+                d.Run(9000, Evening(1), curve(d));
+                return d;
+            }
+            using (var own = Spend(OwnCurve))
+            using (var cool = Spend(d => Pilot(d, Cool)))
+            using (var ultra = Spend(d => Pilot(d, Ultra)))
+            {
+                foreach (var (name, d) in new[] { ("own curve", own), ("cool", cool), ("ultra", ultra) })
+                    _output.WriteLine("ULTRA " + (smooth ? "smooth " : "stages ") + (meter ? "" : "no meter ") + name + ": " + d.Rpms.Take(6000).Average().ToString("0") + " RPM, average " + d.Temps.Take(6000).Average().ToString("0.0") +
+                        " C, hottest " + d.Temps.Take(6000).Max().ToString("0") + " C, slowest " + d.Rpms.Skip(60).Min().ToString("0") + ", full " + (100.0 * d.Rpms.Take(6000).Count(x => x > 3800) / 6000).ToString("0") + "%, swings " + d.Swings());
+                Assert.True(ultra.Temps.Take(6000).Average() < own.Temps.Take(6000).Average() - 1, "average " + ultra.Temps.Take(6000).Average() + " against " + own.Temps.Take(6000).Average());
+                Assert.True(ultra.Temps.Take(6000).Average() < cool.Temps.Take(6000).Average(), "average " + ultra.Temps.Take(6000).Average() + " against " + cool.Temps.Take(6000).Average());
+                Assert.True(ultra.Temps.Take(6000).Max() < own.Temps.Take(6000).Max(), "hottest " + ultra.Temps.Take(6000).Max() + " against " + own.Temps.Take(6000).Max());
+                Assert.True(ultra.Rpms.Skip(60).Min() > 2300, "slowed down to " + ultra.Rpms.Skip(60).Min());
+
+                // Left alone, it calms down. It is a fast fan, not a fan stuck at full speed.
+                ultra.Run(900, t => 7, Pilot(ultra, Ultra));
+                Assert.InRange(ultra.Rpms.Last(), 2300, 2700);
+                ultra.Forget();
+                ultra.Run(30, t => 30, Pilot(ultra, Ultra));
+                int full = ultra.Asked.FindIndex(a => a >= 100);
+                _output.WriteLine("ULTRA asks for full speed after " + full + " s of work");
+                Assert.InRange(full, 0, 10);
             }
         }
 
