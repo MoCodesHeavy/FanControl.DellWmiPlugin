@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -20,13 +19,9 @@ namespace FanControl.DellWmiPlugin
     {
         private readonly IPluginLogger _logger;
         private readonly IPluginDialog _dialog;
-        private readonly Func<ISmm> _openSmm;
-        private readonly Func<Machine> _identify;
+        private readonly Surroundings _world;
         private readonly Func<double> _clock;
         private readonly ScanStore _store;
-        private readonly Func<IPowerMeter> _openMeter;
-        private readonly Func<DateTime> _today;
-        private readonly Action<double> _wait;
 
         private readonly object _lock = new object();
         private SteadySmm _smm;
@@ -47,6 +42,10 @@ namespace FanControl.DellWmiPlugin
         private double _restUntil;
         private double? _slowSince;
         private int _failures;
+        private double _failingSince;
+        private Rhythm _rhythm = new Rhythm();
+        private IDisposable _sleep;
+        private IGuard _guard;
         private readonly Dictionary<string, Repeated> _repeated = new Dictionary<string, Repeated>();
 
         public DellWmiPlugin() : this(null, null) { }
@@ -54,19 +53,15 @@ namespace FanControl.DellWmiPlugin
         public DellWmiPlugin(IPluginLogger logger) : this(logger, null) { }
 
         public DellWmiPlugin(IPluginLogger logger, IPluginDialog dialog)
-            : this(logger, dialog, DellSmm.Open, Machine.Identify, OwnFolder(), SecondsSinceStart(), PowerMeter.Open) { }
+            : this(logger, dialog, Surroundings.Real()) { }
 
-        internal DellWmiPlugin(IPluginLogger logger, IPluginDialog dialog, Func<ISmm> openSmm, Func<Machine> identify, string folder, Func<double> clock, Func<IPowerMeter> openMeter = null, Func<DateTime> today = null, Action<double> wait = null)
+        internal DellWmiPlugin(IPluginLogger logger, IPluginDialog dialog, Surroundings world)
         {
             _logger = logger;
             _dialog = dialog;
-            _openSmm = openSmm;
-            _identify = identify;
-            _store = new ScanStore(folder);
-            _clock = clock;
-            _openMeter = openMeter;
-            _today = today ?? (() => DateTime.Now);
-            _wait = wait ?? (seconds => Thread.Sleep((int)(seconds * 1000)));
+            _world = world;
+            _clock = world.Clock;
+            _store = new ScanStore(world.Folder);
         }
 
         public string Name => "Dell WMI";
@@ -82,12 +77,14 @@ namespace FanControl.DellWmiPlugin
                     _restUntil = double.NegativeInfinity;
                     _slowSince = null;
                     _failures = 0;
+                    _rhythm = new Rhythm();
                     Connect();
-                    _machine = _identify();
+                    _machine = _world.Identify();
                     _hw = new FanHardware(_smm, BiosSwitch.For(_machine.Model));
                     Log("Initialized on " + _machine + ": " + _hw.Fans.Count + " fan(s), " + _hw.Temps.Count + " temperature sensor(s).");
                     PrepareScan();
                     PrepareHeatWatch();
+                    PrepareForTheWorst();
 
                     if (!_exitHookAdded)
                     {
@@ -119,7 +116,7 @@ namespace FanControl.DellWmiPlugin
             {
                 try
                 {
-                    _smm = new SteadySmm(_openSmm, _clock);
+                    _smm = new SteadySmm(_world.OpenBios, _clock);
                     if (VerifySignature(_smm))
                         return;
                     throw new NotSupportedException("Dell SMM signature not returned over WMI.");
@@ -128,7 +125,7 @@ namespace FanControl.DellWmiPlugin
                 {
                     _smm?.Dispose();
                     _smm = null;
-                    _wait(1);
+                    _world.Wait(1);
                 }
             }
         }
@@ -170,20 +167,31 @@ namespace FanControl.DellWmiPlugin
                     return;
                 }
                 double started = _clock();
+                _rhythm.Beat(started);
+                // A plugin that can't reach the BIOS keeps quiet, so that the guard tries it its own way.
+                if (_failures == 0)
+                    _guard?.Beat(!_hw.WithBios);
                 if (started < _restUntil)
                     return;
                 try
                 {
+                    if (!_rhythm.Regular)
+                        LeaveToBios();
                     _hw.Poll(Scanning);
                     if (_failures > 0)
                     {
                         _failures = 0;
                         LogNow("The BIOS answers again.", "update");
+                        if (started - _failingSince > LongOutage)
+                            _rhythm.Afresh(); // the guard may have given the fans back in the meantime
                     }
-                    if (_scanner != null && !TooSlowToScan(started))
-                        Scan();
-                    if (!Scanning)
-                        _control.Tick(_clock());
+                    if (_rhythm.Regular)
+                    {
+                        if (_scanner != null && !TooSlowToScan(started))
+                            Scan();
+                        if (!Scanning)
+                            _control.Tick(_clock());
+                    }
                     WatchHeat();
                     ClearMarker();
                     NoteWhoHasTheFans();
@@ -194,6 +202,8 @@ namespace FanControl.DellWmiPlugin
                 {
                     LogRarely("update", "Update failed: " + ex.Message);
                     StopScan(ex.Message);
+                    if (_failures == 0)
+                        _failingSince = started;
                     if (++_failures >= BlindAfter)
                     {
                         _hw.Forget();
@@ -208,7 +218,61 @@ namespace FanControl.DellWmiPlugin
         // Each call to the BIOS stops the whole laptop until it is done. Where that takes long, the plugin asks less often.
         private const double RestShare = 9, LongestRest = 8, SlowPatience = 60;
         private const int BlindAfter = 3;
+        private const double LongOutage = 30;
         private static readonly TimeSpan ClosePatience = TimeSpan.FromSeconds(5);
+
+        // ---- sleep, crashes and freezes ------------------------------------------
+
+        private void PrepareForTheWorst()
+        {
+            if (_hw.Fans.Count == 0 || !_machine.Known)
+                return; // there is nothing that could be left behind
+            try { _sleep = _world.WatchSleep?.Invoke(OnSleep); }
+            catch (Exception ex) { Log("Windows does not announce sleep here (" + ex.Message + "). The plugin notices it afterwards."); }
+            try
+            {
+                _guard = _world.StartGuard?.Invoke();
+                Log(_guard != null ? "The guard is on duty. If FanControl crashes or freezes, it gives the fans back to the BIOS."
+                    : "There is no " + Surroundings.GuardFileName + " next to the plugin, so nobody gives the fans back if FanControl crashes.");
+            }
+            catch (Exception ex) { Log("The guard could not be started: " + ex.Message); }
+        }
+
+        /// <summary>Called by Windows on a thread of its own. It doesn't wait for long, so neither can this.</summary>
+        private void OnSleep(bool asleep)
+        {
+            if (!Monitor.TryEnter(_lock, SleepPatience))
+                return;
+            try
+            {
+                if (_hw == null)
+                    return;
+                if (!asleep)
+                {
+                    _rhythm.Afresh();
+                    return;
+                }
+                _rhythm.FallAsleep();
+                LeaveToBios();
+                _guard?.Beat(!_hw.WithBios);
+            }
+            catch (Exception ex) { LogRarely("sleep", "Giving the fans back before sleep failed: " + ex.Message); }
+            finally { Monitor.Exit(_lock); }
+        }
+
+        private static readonly TimeSpan SleepPatience = TimeSpan.FromSeconds(1.5);
+
+        /// <summary>For the time around sleep. The requests are remembered, so the curves go on by themselves afterwards.</summary>
+        private void LeaveToBios()
+        {
+            StopScan("the laptop was asleep.");
+            if (!_hw.WithBios)
+                _control.Release();
+            ClearMarker();
+            NoteWhoHasTheFans();
+        }
+
+        // ---- slow BIOSes ---------------------------------------------------------
 
         private bool TooSlowToScan(double now)
         {
@@ -409,7 +473,7 @@ namespace FanControl.DellWmiPlugin
             if (_hw.CpuTemp == null || _hw.Fans.Count == 0)
                 return; // nothing to steer by, or nothing to steer
             IPowerMeter meter = null;
-            try { meter = _openMeter?.Invoke(); }
+            try { meter = _world.OpenMeter?.Invoke(); }
             catch (Exception ex) { Log("The power meter does not work: " + ex.Message); }
             _heat = new HeatWatch(meter, _machine.Model, _store.LoadHeat());
             Log(meter == null ? "This laptop does not say how much power its processor draws, so the autopilot goes by temperature alone."
@@ -446,7 +510,7 @@ namespace FanControl.DellWmiPlugin
             if (_heat == null || _heatFailed)
                 return;
             _heatSavedAt = _clock();
-            if (_heat.NoteCooling(_today()))
+            if (_heat.NoteCooling(_world.Today()))
                 Tell("This laptop cools worse than it used to: at the same fan speed, each watt now heats it about " + Math.Round((_heat.Health.Ratio.Value - 1) * 100) +
                     "% more than in its best week since the plugin started measuring.\n\nThe usual reason is dust in the fan and its vents, so cleaning them often helps. A blocked vent, for example from a blanket or a stand, does the same.");
             string text = _heat.Write();
@@ -463,8 +527,8 @@ namespace FanControl.DellWmiPlugin
                 if (_control == null || !_control.Knows(fan) || _control.RequestedFor(fan) == percent)
                     return;
                 _control.Request(fan, percent);
-                if (Scanning)
-                    return; // applied when the scan is over
+                if (Scanning || !_rhythm.Regular)
+                    return; // applied when the scan is over, or the laptop awake
                 try
                 {
                     _control.Apply(_clock());
@@ -498,6 +562,7 @@ namespace FanControl.DellWmiPlugin
             }
             ClearMarker();
             NoteWhoHasTheFans();
+            _guard?.Beat(!_hw.WithBios);
         }
 
         private void ReportStranded()
@@ -512,6 +577,10 @@ namespace FanControl.DellWmiPlugin
 
         private void CloseSmm()
         {
+            _sleep?.Dispose();
+            _sleep = null;
+            _guard?.Dispose();
+            _guard = null;
             _heat?.Dispose();
             _heat = null;
             _smm?.Dispose();
@@ -530,19 +599,6 @@ namespace FanControl.DellWmiPlugin
                     return true;
             }
             return false;
-        }
-
-        private static string OwnFolder()
-        {
-            string dll = typeof(DellWmiPlugin).Assembly.Location;
-            return string.IsNullOrEmpty(dll) ? AppContext.BaseDirectory : Path.GetDirectoryName(dll);
-        }
-
-        private static Func<double> SecondsSinceStart()
-        {
-            // On Windows this keeps counting while the laptop sleeps, which is how the scan notices sleep.
-            var clock = Stopwatch.StartNew();
-            return () => clock.Elapsed.TotalSeconds;
         }
 
         private void Log(string message)

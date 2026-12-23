@@ -49,7 +49,7 @@ namespace FanControl.DellWmiPlugin.Tests
         private void Start(string bios = "1.35.0", string folder = null)
         {
             _host.ControlSensors.Clear();
-            _plugin = new DellWmiPlugin(_host, _host, () => _sim, () => new Machine(_model, bios), folder ?? _folder, () => _sim.Time);
+            _plugin = new DellWmiPlugin(_host, _host, new Surroundings { OpenBios = () => _sim, Identify = () => new Machine(_model, bios), Folder = folder ?? _folder, Clock = () => _sim.Time, Wait = s => { } });
             _plugin.Initialize();
             _plugin.Load(_host);
         }
@@ -304,7 +304,7 @@ namespace FanControl.DellWmiPlugin.Tests
         [Fact]
         public void Laptop_without_the_interface_is_told_so_in_plain_words()
         {
-            _plugin = new DellWmiPlugin(_host, _host, () => throw new NotSupportedException("Invalid namespace"), () => new Machine(_model, "1"), _folder, () => _sim.Time);
+            _plugin = new DellWmiPlugin(_host, _host, new Surroundings { OpenBios = () => throw new NotSupportedException("Invalid namespace"), Identify = () => new Machine(_model, "1"), Folder = _folder, Clock = () => _sim.Time, Wait = s => { } });
             _plugin.Initialize();
             _plugin.Load(_host);
             Run(3);
@@ -318,7 +318,7 @@ namespace FanControl.DellWmiPlugin.Tests
         [Fact]
         public void Missing_administrator_rights_are_named_as_the_reason()
         {
-            _plugin = new DellWmiPlugin(_host, _host, () => throw new UnauthorizedAccessException("Access denied"), () => new Machine(_model, "1"), _folder, () => _sim.Time);
+            _plugin = new DellWmiPlugin(_host, _host, new Surroundings { OpenBios = () => throw new UnauthorizedAccessException("Access denied"), Identify = () => new Machine(_model, "1"), Folder = _folder, Clock = () => _sim.Time, Wait = s => { } });
             _plugin.Initialize();
             Run(3);
             Assert.True(_host.Shown.Wait(5000));

@@ -40,6 +40,12 @@ namespace FanControl.DellWmiPlugin.Tests
             public void Dispose() { }
         }
 
+        private sealed class Ended : IDisposable
+        {
+            public Action Action;
+            public void Dispose() => Action();
+        }
+
         public readonly string Folder = TempFolder.New();
         public readonly List<string> Lines = new List<string>();
         public readonly List<string> Dialogs = new List<string>();
@@ -55,6 +61,9 @@ namespace FanControl.DellWmiPlugin.Tests
         /// <summary>How the plugin gets its connection to the BIOS, and what it finds out about the laptop.</summary>
         public Func<ISmm> Open;
         public Func<Machine> Identify = () => new Machine("Latitude 5540", "1.33.0");
+        /// <summary>What Windows calls before the laptop goes to sleep (true) and after it (false).</summary>
+        public Action<bool> Sleep;
+        public Func<IGuard> StartGuard;
         /// <summary>Seconds the plugin made FanControl wait at the start.</summary>
         public double Waited;
         private double _watts;
@@ -84,8 +93,18 @@ namespace FanControl.DellWmiPlugin.Tests
             ControlSensors.Clear();
             FanSensors.Clear();
             TempSensors.Clear();
-            _plugin = new DellWmiPlugin(this, this, Open ?? (() => Sim), Identify, Folder, () => Sim.Time,
-                () => HasMeter ? new Meter { Desk = this } : null, () => Today, seconds => Waited += seconds);
+            _plugin = new DellWmiPlugin(this, this, new Surroundings
+            {
+                OpenBios = Open ?? (() => Sim),
+                Identify = Identify,
+                Folder = Folder,
+                Clock = () => Sim.Time,
+                OpenMeter = () => HasMeter ? new Meter { Desk = this } : null,
+                Today = () => Today,
+                Wait = seconds => Waited += seconds,
+                WatchSleep = notify => { Sleep = notify; return new Ended { Action = () => Sleep = null }; },
+                StartGuard = StartGuard,
+            });
             _plugin.Initialize();
             _plugin.Load(this);
         }
@@ -124,6 +143,14 @@ namespace FanControl.DellWmiPlugin.Tests
                 Rpms.Add(Sim.Rpm(0));
                 Asked.Add(percent ?? -1);
             }
+        }
+
+        /// <summary>The only message shown so far. They come on a thread of their own, so it may take a moment.</summary>
+        public string Said()
+        {
+            System.Threading.SpinWait.SpinUntil(() => { lock (Dialogs) return Dialogs.Count > 0; }, 5000);
+            lock (Dialogs)
+                return Dialogs.Single();
         }
 
         public void Forget()

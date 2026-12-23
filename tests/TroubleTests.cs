@@ -91,7 +91,7 @@ namespace FanControl.DellWmiPlugin.Tests
                 d.Run(600, Idle, () => 50);
                 Assert.InRange((sim.Calls - before) * 0.5 / (sim.Time - since), 0, 0.25);
                 Assert.False(File.Exists(Path.Combine(d.Folder, "DellWmi.scan.txt"))); // a scan would freeze it for minutes
-                Assert.Contains("slow", Assert.Single(d.Dialogs));
+                Assert.Contains("slow", d.Said());
                 d.Run(60, Idle, () => 100);
                 Assert.Equal(4900, sim.Rpm(0), 1.0);
             }
@@ -190,9 +190,8 @@ namespace FanControl.DellWmiPlugin.Tests
                 d.Start();
                 d.Update();
                 Assert.InRange(d.Waited, 5, 15);
-                Assert.True(SpinWait.SpinUntil(() => d.Dialogs.Count > 0, 5000));
-                Assert.DoesNotContain("does not have", d.Dialogs[0]);
-                Assert.Contains("worked before", d.Dialogs[0]);
+                Assert.DoesNotContain("does not have", d.Said());
+                Assert.Contains("worked before", d.Said());
             }
         }
 
@@ -210,7 +209,7 @@ namespace FanControl.DellWmiPlugin.Tests
                 Assert.Empty(sim.Writes);
                 Assert.Empty(d.ControlSensors);
                 Assert.Single(d.FanSensors);
-                Assert.Contains("which model", Assert.Single(d.Dialogs));
+                Assert.Contains("which model", d.Said());
             }
         }
 

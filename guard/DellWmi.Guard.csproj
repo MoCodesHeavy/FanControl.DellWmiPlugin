@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- Part of Windows 10 and 11, so this runs whichever edition of FanControl is installed. -->
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>DellWmi.Guard</AssemblyName>
+    <RootNamespace>FanControl.DellWmiPlugin</RootNamespace>
+    <Version>1.4.0</Version>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Description>Gives the fans of a Dell laptop back to the BIOS if FanControl no longer looks after them.</Description>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The very same code as in the plugin, and nothing it does not need. -->
+    <Compile Include="..\src\DellSmm.cs;..\src\ISmm.cs;..\src\Machine.cs;..\src\Watchdog.cs" LinkBase="shared" />
+    <Reference Include="System.Management" />
+  </ItemGroup>
+
+</Project>
