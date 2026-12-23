@@ -23,6 +23,8 @@ namespace FanControl.DellWmiPlugin
         private readonly Func<Machine> _identify;
         private readonly Func<double> _clock;
         private readonly ScanStore _store;
+        private readonly Func<IPowerMeter> _openMeter;
+        private readonly Func<DateTime> _today;
 
         private readonly object _lock = new object();
         private ISmm _smm;
@@ -36,15 +38,19 @@ namespace FanControl.DellWmiPlugin
         private bool _strandedTold;
         private bool _smooth;
         private bool _taken;
+        private HeatWatch _heat;
+        private IReadOnlyList<int> _choices;
+        private bool _heatFailed;
+        private double _heatSavedAt;
 
         public DellWmiPlugin() : this(null, null) { }
 
         public DellWmiPlugin(IPluginLogger logger) : this(logger, null) { }
 
         public DellWmiPlugin(IPluginLogger logger, IPluginDialog dialog)
-            : this(logger, dialog, DellSmm.Open, Machine.Identify, OwnFolder(), SecondsSinceStart()) { }
+            : this(logger, dialog, DellSmm.Open, Machine.Identify, OwnFolder(), SecondsSinceStart(), PowerMeter.Open) { }
 
-        internal DellWmiPlugin(IPluginLogger logger, IPluginDialog dialog, Func<ISmm> openSmm, Func<Machine> identify, string folder, Func<double> clock)
+        internal DellWmiPlugin(IPluginLogger logger, IPluginDialog dialog, Func<ISmm> openSmm, Func<Machine> identify, string folder, Func<double> clock, Func<IPowerMeter> openMeter = null, Func<DateTime> today = null)
         {
             _logger = logger;
             _dialog = dialog;
@@ -52,6 +58,8 @@ namespace FanControl.DellWmiPlugin
             _identify = identify;
             _store = new ScanStore(folder);
             _clock = clock;
+            _openMeter = openMeter;
+            _today = today ?? (() => DateTime.Now);
         }
 
         public string Name => "Dell WMI";
@@ -71,6 +79,7 @@ namespace FanControl.DellWmiPlugin
                     _hw = new FanHardware(_smm, BiosSwitch.For(_machine.Model));
                     Log("Initialized on " + _machine + ": " + _hw.Fans.Count + " fan(s), " + _hw.Temps.Count + " temperature sensor(s).");
                     PrepareScan();
+                    PrepareHeatWatch();
 
                     if (!_exitHookAdded)
                     {
@@ -104,6 +113,18 @@ namespace FanControl.DellWmiPlugin
             }
             foreach (var t in _hw.Temps)
                 container.TempSensors.Add(new TempSensor(t));
+            if (_heat == null)
+                return;
+
+            // FanControl can use any temperature sensor for a curve, whatever its value stands for.
+            var heat = _heat;
+            if (heat.HasMeter)
+            {
+                container.TempSensors.Add(new HeatSensor("Power", "Dell CPU Power (W)", () => heat.Watts));
+                container.TempSensors.Add(new HeatSensor("Forecast", "Dell Heat Forecast", () => heat.Forecast));
+            }
+            foreach (var p in heat.Pilots)
+                container.TempSensors.Add(new HeatSensor("Autopilot" + p.Name, "Dell Autopilot " + p.Name, () => p.Percent.HasValue ? Math.Max(1, p.Percent.Value) : (float?)null));
         }
 
         public void Update()
@@ -122,6 +143,7 @@ namespace FanControl.DellWmiPlugin
                         Scan();
                     if (!Scanning)
                         _control.Tick(_clock());
+                    WatchHeat();
                     ClearMarker();
                     NoteWhoHasTheFans();
                     ReportStranded();
@@ -142,6 +164,7 @@ namespace FanControl.DellWmiPlugin
             {
                 if (_hw != null)
                     LetGo();
+                SaveHeat();
                 CloseSmm();
             }
         }
@@ -249,6 +272,7 @@ namespace FanControl.DellWmiPlugin
 
         private void UsePlansFrom(ScanResult scan)
         {
+            _choices = null;
             var old = _control;
             _control = new FanController(_hw, scan, Log, _smooth);
             if (old != null)
@@ -286,6 +310,62 @@ namespace FanControl.DellWmiPlugin
         private void StopScan(string reason)
         {
             _scanner?.Stop(reason);
+        }
+
+        // ---- heat ----------------------------------------------------------------
+
+        private const double HeatSaveSeconds = 600;
+
+        private void PrepareHeatWatch()
+        {
+            _heatFailed = false;
+            _heatSavedAt = _clock();
+            if (_hw.CpuTemp == null || _hw.Fans.Count == 0)
+                return; // nothing to steer by, or nothing to steer
+            IPowerMeter meter = null;
+            try { meter = _openMeter?.Invoke(); }
+            catch (Exception ex) { Log("The power meter does not work: " + ex.Message); }
+            _heat = new HeatWatch(meter, _machine.Model, _store.LoadHeat());
+            Log(meter == null ? "This laptop does not say how much power its processor draws, so the autopilot goes by temperature alone."
+                : "The processor reports its power." + (_heat.Model.Lessons > 0 ? " Carrying on with what was learned about this laptop." : " Learning how this laptop warms up and cools down."));
+        }
+
+        /// <summary>Must not get in the way of fan control, so it fails on its own, and to the safe side.</summary>
+        private void WatchHeat()
+        {
+            if (_heat == null || _heatFailed)
+                return;
+            try
+            {
+                var plans = _hw.Fans.Select(f => _control.PlanFor(f)).ToList();
+                _choices = _choices ?? plans.Select(p => p.Choices()).OrderByDescending(c => c.Count).First();
+                var air = _hw.Fans.Select((f, i) => plans[i].PercentOf(f.Rpm)).Where(p => p.HasValue).Select(p => p.Value / 100).ToList();
+                double now = _clock();
+                _heat.Tick(now, _hw.CpuTemp.Value, air.Count > 0 ? air.Average() : (float?)null, _choices,
+                    percent => plans.Average(p => p.AirAt(percent)), Scanning ? null : _hw.Fans.Max(f => _control.RequestedFor(f)));
+                if (now - _heatSavedAt >= HeatSaveSeconds)
+                    SaveHeat();
+            }
+            catch (Exception ex)
+            {
+                _heatFailed = true;
+                foreach (var p in _heat.Pilots)
+                    p.FullSpeed();
+                Log("The autopilot failed and asks for full speed until FanControl is restarted: " + ex.Message);
+            }
+        }
+
+        private void SaveHeat()
+        {
+            if (_heat == null || _heatFailed)
+                return;
+            _heatSavedAt = _clock();
+            if (_heat.NoteCooling(_today()))
+                Tell("This laptop cools worse than it used to: at the same fan speed, each watt now heats it about " + Math.Round((_heat.Health.Ratio.Value - 1) * 100) +
+                    "% more than in its best week since the plugin started measuring.\n\nThe usual reason is dust in the fan and its vents, so cleaning them often helps. A blocked vent, for example from a blanket or a stand, does the same.");
+            string text = _heat.Write();
+            if (text != null)
+                _store.SaveHeat(text);
         }
 
         // ---- control -------------------------------------------------------------
@@ -346,6 +426,8 @@ namespace FanControl.DellWmiPlugin
 
         private void CloseSmm()
         {
+            _heat?.Dispose();
+            _heat = null;
             _smm?.Dispose();
             _smm = null;
             _hw = null;
@@ -421,6 +503,22 @@ namespace FanControl.DellWmiPlugin
         public string Name => "Dell " + _t.Label;
         public float? Value { get; private set; }
         public void Update() => Value = _t.Value;
+    }
+
+    /// <summary>Something worked out from heat and power, offered as a temperature.</summary>
+    internal sealed class HeatSensor : IPluginSensor
+    {
+        private readonly Func<float?> _read;
+        public HeatSensor(string id, string name, Func<float?> read)
+        {
+            Id = "DellWmi/" + id;
+            Name = name;
+            _read = read;
+        }
+        public string Id { get; }
+        public string Name { get; }
+        public float? Value { get; private set; }
+        public void Update() => Value = _read();
     }
 
     internal sealed class ControlSensor : IPluginControlSensor2

@@ -64,6 +64,36 @@ namespace FanControl.DellWmiPlugin
         public IEnumerable<(float From, float To, FanLevel Level)> Ranges() =>
             Levels.Select((l, i) => (i == 0 ? 0 : Limits[i - 1], i < Limits.Count ? Limits[i] : 100, l));
 
+        /// <summary>The percentages that make a difference, slowest first: one per fixed speed, small steps through a smooth range.</summary>
+        public IReadOnlyList<int> Choices()
+        {
+            var choices = new List<int>();
+            foreach (var (from, to, level) in Ranges())
+            {
+                // Half a percent away from the limits, as FanControl may round.
+                int least = (int)Math.Ceiling(from + 0.5f), most = (int)Math.Floor(to - 0.5f);
+                if (level.Smooth)
+                    for (int p = least; p <= most; p += 2)
+                        choices.Add(p);
+                else if (from <= 0)
+                    choices.Add(0);
+                else if (to >= 100)
+                    choices.Add(100);
+                else
+                    choices.Add(least > most ? (int)Math.Round((from + to) / 2) : Math.Max(least, Math.Min(most, (int)Math.Round(PercentOf(level.Rpm) ?? (from + to) / 2))));
+            }
+            return choices.Distinct().ToList();
+        }
+
+        /// <summary>The speed a percentage gives, as a share of the fastest.</summary>
+        public float AirAt(float percent)
+        {
+            var level = Pick(percent);
+            if (Top.Rpm > 0)
+                return (level.Smooth ? AimFor(percent, level) : level.Rpm) / Top.Rpm;
+            return Levels.ToList().IndexOf(level) / (float)(Levels.Count - 1);
+        }
+
         /// <summary>For example "off below 19%, 2500 RPM to 56%, 4900 RPM to 87%, 6600 RPM above".</summary>
         public string Describe()
         {

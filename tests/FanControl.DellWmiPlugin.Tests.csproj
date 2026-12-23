@@ -21,6 +21,7 @@
       <HintPath>..\lib\FanControl.Plugins.dll</HintPath>
     </Reference>
     <None Include="reports\*.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="recordings\*.csv" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

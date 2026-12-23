@@ -644,7 +644,7 @@ namespace FanControl.DellWmiPlugin.Tests
             Start();
             Assert.Equal(new[] { "DellWmi/Control1", "DellWmi/Control2" }, _host.ControlSensors.Select(s => s.Id));
             Assert.Equal(new[] { "DellWmi/Fan1", "DellWmi/Fan2" }, _host.FanSensors.Select(s => s.Id));
-            Assert.Equal(new[] { "DellWmi/Temp1", "DellWmi/Temp2" }, _host.TempSensors.Select(s => s.Id));
+            Assert.Equal(new[] { "DellWmi/Temp1", "DellWmi/Temp2", "DellWmi/AutopilotQuiet", "DellWmi/AutopilotBalanced", "DellWmi/AutopilotCool" }, _host.TempSensors.Select(s => s.Id));
             Assert.Equal("Dell CPU 1", _host.TempSensors[0].Name);
         }
     }

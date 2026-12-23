@@ -61,7 +61,7 @@ namespace FanControl.DellWmiPlugin.Tests
         {
             var scan = ScanText.Parse(System.IO.File.ReadAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "reports", "latitude-5540-1.33.0-smooth.txt")));
             Assert.Equal(new[] { 2, 2 }, new[] { scan.Fans[0].Glides.Count, scan.Fans[0].Glides.Count(g => g.Works) });
-            var level = Assert.Single(LevelPlan.From(scan.Fans[0]).Levels.Where(l => l.Smooth));
+            var level = Assert.Single(LevelPlan.From(scan.Fans[0]).Levels, l => l.Smooth);
             Assert.InRange(level.MinRpm, 2500, 2600);
             Assert.InRange(level.MaxRpm, 3750, 3850);
         }
