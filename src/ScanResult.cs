@@ -148,6 +148,8 @@ namespace FanControl.DellWmiPlugin
         public bool SwitchAccepted;
         /// <summary>True if smooth speeds were wanted, so that every wide gap between stages was tried.</summary>
         public bool SmoothTested;
+        /// <summary>True if the fans only followed while everything was repeated every few seconds.</summary>
+        public bool Repeats;
         public readonly List<FanScan> Fans = new List<FanScan>();
         public readonly List<TracePoint> Trace = new List<TracePoint>();
     }

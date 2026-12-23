@@ -44,6 +44,9 @@ namespace FanControl.DellWmiPlugin
             Limits = limits ?? levels.Zip(levels.Skip(1), (a, b) => (a.Smooth ? a.MaxRpm : b.Smooth ? b.MinRpm : (a.Rpm + b.Rpm) / 2) / levels[levels.Count - 1].Rpm * 100).ToList();
         }
 
+        /// <summary>True if the speeds were measured on this laptop, rather than listed by its BIOS.</summary>
+        public bool Measured { get; private set; }
+
         public FanLevel Top => Levels[Levels.Count - 1];
 
         public FanLevel Pick(float percent)
@@ -166,7 +169,7 @@ namespace FanControl.DellWmiPlugin
                     Motion = motion,
                 });
             }
-            return new LevelPlan(levels.OrderBy(l => l.Rpm).ToList());
+            return new LevelPlan(levels.OrderBy(l => l.Rpm).ToList()) { Measured = true };
         }
     }
 }

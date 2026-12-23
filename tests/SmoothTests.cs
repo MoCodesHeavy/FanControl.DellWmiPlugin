@@ -311,8 +311,15 @@ namespace FanControl.DellWmiPlugin.Tests
             var rig = new Rig(Latitude()).Ask(80).Run(60);
             rig.Sim.BiosTarget = t => bios;
             rig.Sim.IgnoresStages = true;
-            rig.Run(600);
-            Assert.InRange(rig.Sim.Writes.Count(w => w == "take"), 1, 6);
+            rig.Run(600); // it insists for a few minutes...
+            Assert.InRange(rig.Sim.Writes.Count(w => w == "take"), 1, 110);
+            rig.Sim.Writes.Clear();
+            rig.Run(3600); // ...and then takes no for an answer
+            Assert.InRange(rig.Sim.Writes.Count(w => w == "take"), 0, 120);
+            rig.Sim.Writes.Clear();
+            rig.Run(4 * 3600);
+            Assert.InRange(rig.Sim.Writes.Count(w => w == "take"), 0, 240);
+            Assert.InRange(rig.Log.Count, 1, 30);
         }
 
         [Fact]
@@ -324,7 +331,7 @@ namespace FanControl.DellWmiPlugin.Tests
             Assert.Contains(rig.Log, l => l.Contains("faster stage"));
             int writes = rig.Sim.Writes.Count;
             rig.Run(60);
-            Assert.InRange(rig.Sim.Writes.Count - writes, 0, 12);
+            Assert.InRange(rig.Sim.Writes.Count - writes, 0, 62); // twice every two seconds, but only for a few minutes
             rig.Sim.IgnoresStages = false;
             rig.Run(60);
             Assert.Equal(4000, rig.Sim.Rpm(0), 60.0);

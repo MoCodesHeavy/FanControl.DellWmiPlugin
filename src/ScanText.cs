@@ -14,6 +14,7 @@ namespace FanControl.DellWmiPlugin
     internal static class ScanText
     {
         private const string Header = "Dell WMI fan scan, format 1";
+        private const string RepeatsLine = "stages: repeated every 2 s, because the BIOS takes its fans back";
         private const int MaxRpm = 20000;
         private const int MaxStage = 6;
 
@@ -31,6 +32,8 @@ namespace FanControl.DellWmiPlugin
             line("bios switch: " + scan.Switch + (scan.SwitchAccepted ? " accepted" : " rejected"));
             if (scan.SmoothTested)
                 line("smooth speeds: tested");
+            if (scan.Repeats)
+                line(RepeatsLine);
 
             foreach (var fan in scan.Fans)
             {
@@ -136,6 +139,8 @@ namespace FanControl.DellWmiPlugin
                 }
                 else if (line == "smooth speeds: tested")
                     scan.SmoothTested = true;
+                else if (line == RepeatsLine)
+                    scan.Repeats = true;
                 else if ((m = Regex.Match(line, @"^fan ([1-4])$")).Success && scan.Fans.All(f => f.Number != Int(m.Groups[1])))
                     scan.Fans.Add(fan = new FanScan { Number = Int(m.Groups[1]) });
                 else if (fan != null && (m = Regex.Match(line, @"^bios control: (\S+)$")).Success)

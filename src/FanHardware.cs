@@ -19,6 +19,8 @@ namespace FanControl.DellWmiPlugin
         /// <summary>True if the BIOS leaves no doubt about the unit it counts in.</summary>
         public bool SureOfUnit;
         public int TooFast;
+        /// <summary>The stage it was last sent to, while the BIOS is not in charge.</summary>
+        public int? Sent;
 
         public int? Listed(int stage) => NominalRpm != null && stage < NominalRpm.Length ? NominalRpm[stage] : (int?)null;
     }
@@ -163,7 +165,11 @@ namespace FanControl.DellWmiPlugin
                 {
                     uint v;
                     if (Call(Switch.On, 0, out v) || (_grip == Grip.Unsure && --_givesLeft == 0))
+                    {
                         _grip = Grip.None;
+                        foreach (var fan in Fans)
+                            fan.Sent = null;
+                    }
                 }
                 catch (Exception) { /* WMI trouble rather than a refusal, so it doesn't count */ }
             }
@@ -181,7 +187,20 @@ namespace FanControl.DellWmiPlugin
         {
             uint v;
             BeUnsure();
-            return Call(DellSmm.SetFanState, (uint)fan.Index | ((uint)stage << 8), out v);
+            if (!Call(DellSmm.SetFanState, (uint)fan.Index | ((uint)stage << 8), out v))
+                return false;
+            fan.Sent = stage;
+            return true;
+        }
+
+        /// <summary>Tells the BIOS everything again, for those that go back to their own ways after a few seconds.</summary>
+        public void Repeat()
+        {
+            uint v;
+            if (_grip != Grip.Full || !Call(Switch.Off, 0, out v))
+                return;
+            foreach (var fan in Fans.Where(f => f.Sent.HasValue))
+                Call(DellSmm.SetFanState, (uint)fan.Index | ((uint)fan.Sent.Value << 8), out v);
         }
 
         private bool Call(uint command, uint argument, out uint result)

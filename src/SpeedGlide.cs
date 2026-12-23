@@ -58,6 +58,8 @@ namespace FanControl.DellWmiPlugin
         /// <summary>The wanted speed. May change at any time.</summary>
         public float Aim;
         public int Switches { get; private set; }
+        /// <summary>When it started.</summary>
+        public double Since { get; private set; } = double.NaN;
         /// <summary>True if the fan has stopped following: most likely the BIOS took it back.</summary>
         public bool Lost { get; private set; }
         /// <summary>True once the fan has shown that it goes where it is sent.</summary>
@@ -77,6 +79,8 @@ namespace FanControl.DellWmiPlugin
         /// <summary>Call after every <see cref="FanHardware.Poll"/>. False if the BIOS refused the stage; it is sent again next time.</summary>
         public bool Tick(double now)
         {
+            if (double.IsNaN(Since))
+                Since = now;
             if (!_fan.Rpm.HasValue)
             {
                 // Better loud than hot. A single missed reading is nothing special, though.

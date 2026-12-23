@@ -21,7 +21,8 @@ namespace FanControl.DellWmiPlugin
         public string Folder => _folder;
         /// <summary>True if the plugin has been able to reach the fans here at some time.</summary>
         public bool WorkedBefore => File.Exists(ScanFile) || File.Exists(HeatFile) || WasTaken;
-        public string ScanFile => Path.Combine(_folder, "DellWmi.scan.txt");
+        public const string ScanFileName = "DellWmi.scan.txt";
+        public string ScanFile => Path.Combine(_folder, ScanFileName);
         public string ReportFile => Path.Combine(_folder, "DellWmi.report.html");
         /// <summary>Exists only while a scan runs, and holds the step it is at.</summary>
         public string RunningFile => Path.Combine(_folder, "DellWmi.scan.running");

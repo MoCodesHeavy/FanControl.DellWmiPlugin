@@ -40,6 +40,8 @@ namespace FanControl.DellWmiPlugin
         private int _attempts;
         private int _missedCpu;
         private string _spoiled;
+        private bool _repeating;
+        private double _repeatedAt;
 
         public ScanState State { get; private set; }
         public ScanResult Result { get; private set; }
@@ -106,6 +108,7 @@ namespace FanControl.DellWmiPlugin
             _started = _now;
             _missedCpu = 0;
             _spoiled = null;
+            _repeating = false;
             // A sensor already past the limit on a cool, idle laptop is stuck, not hot.
             _guarded = _hw.Temps.Where(t => !(t.Value >= StopTemp)).ToList();
             Result = new ScanResult { Switch = _hw.Switch.Name };
@@ -130,6 +133,11 @@ namespace FanControl.DellWmiPlugin
             else
             {
                 Result.Trace.Add(new TracePoint { Second = (int)Math.Round(_now - _started), Rpm = _hw.Fans.Select(f => (int?)f.Rpm).ToArray() });
+                if (_repeating && _now - _repeatedAt >= Struggle.Quickest - 0.5)
+                {
+                    _repeatedAt = _now;
+                    _hw.Repeat();
+                }
                 if (_steps.MoveNext())
                     return;
                 if (_spoiled != null)
@@ -180,26 +188,19 @@ namespace FanControl.DellWmiPlugin
             if (!Result.SwitchAccepted)
                 yield break;
 
-            for (int n = 1; n <= fans.Max(f => f.TopStage); n++)
+            foreach (var step in Stages(fans, scanOf, ""))
+                yield return step;
+            if (_spoiled != null)
+                yield break;
+            if (fans.All(f => LevelPlan.From(scanOf(f)) == null))
             {
-                int s = n;
-                Step("Stage " + s);
-                var running = fans.Where(f => s <= f.TopStage && Insist(() => _hw.SetStage(f, s))).ToList();
-                watch = new SettleWatch(running, _now);
-                do
-                    yield return true;
-                while (!watch.Done(_now));
-                foreach (var f in running)
-                {
-                    scanOf(f).Stage(s).Measured = watch.Speed(f);
-                    scanOf(f).Stage(s).State = f.State;
-                }
-                if (s > FanHardware.AssumedTopStage && _hw.CpuTemp.Value > StartTemp)
-                {
-                    // If this stage hands back to the BIOS, a busy BIOS can happen to run the fan at just the listed speed.
-                    _spoiled = "the CPU got too warm to judge stage " + s + ".";
+                // Nothing followed. Either it can't, or the BIOS took everything back before it could.
+                _repeating = true;
+                foreach (var step in Stages(fans, scanOf, " again"))
+                    yield return step;
+                if (_spoiled != null)
                     yield break;
-                }
+                Result.Repeats = _repeating = fans.Any(f => LevelPlan.From(scanOf(f)) != null);
             }
 
             if (_smooth)
@@ -220,7 +221,44 @@ namespace FanControl.DellWmiPlugin
                 if (Result.Fans.Any(f => f.SmoothGaps().Any()))
                     yield break;
             }
+            if (Result.Repeats)
+                yield break; // no speed can be held on a BIOS that has to be told everything again and again
 
+            foreach (var step in HeldSpeeds(fans, scanOf))
+                yield return step;
+        }
+
+        /// <summary>Runs one stage after another, on all fans that have it at the same time.</summary>
+        private IEnumerable<bool> Stages(List<FanChannel> fans, Func<FanChannel, FanScan> scanOf, string again)
+        {
+            SettleWatch watch;
+            for (int n = 1; n <= fans.Max(f => f.TopStage); n++)
+            {
+                int s = n;
+                Step("Stage " + s + again);
+                var running = fans.Where(f => s <= f.TopStage && Insist(() => _hw.SetStage(f, s))).ToList();
+                watch = new SettleWatch(running, _now);
+                do
+                    yield return true;
+                while (!watch.Done(_now));
+                foreach (var f in running)
+                {
+                    scanOf(f).Stage(s).Measured = watch.Speed(f);
+                    scanOf(f).Stage(s).State = f.State;
+                }
+                if (s > FanHardware.AssumedTopStage && _hw.CpuTemp.Value > StartTemp)
+                {
+                    // If this stage hands back to the BIOS, a busy BIOS can happen to run the fan at just the listed speed.
+                    _spoiled = "the CPU got too warm to judge stage " + s + ".";
+                    yield break;
+                }
+            }
+        }
+
+        /// <summary>Tries to catch a fan at a speed between two stages.</summary>
+        private IEnumerable<bool> HeldSpeeds(List<FanChannel> fans, Func<FanChannel, FanScan> scanOf)
+        {
+            SettleWatch watch;
             foreach (int biosSeconds in new[] { 0, 1 })
             {
                 var targets = GapTargets(scanOf);
