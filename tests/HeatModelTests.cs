@@ -55,6 +55,8 @@ namespace FanControl.DellWmiPlugin.Tests
         [InlineData("latitude-5540-steps.csv", 60)]
         [InlineData("latitude-5540-fan-speeds.csv", 30)]
         [InlineData("latitude-5540-fan-speeds.csv", 60)]
+        [InlineData("latitude-5540-autopilot.csv", 30)]
+        [InlineData("latitude-5540-autopilot.csv", 60)]
         public void Real_laptop_is_predicted_after_a_minute_of_learning(string file, int ahead)
         {
             var model = new HeatModel();

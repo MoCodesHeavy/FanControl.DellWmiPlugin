@@ -123,7 +123,7 @@ A fan curve only knows how hot it is *now*. So it speeds up for every short burs
 
 The autopilot looks ahead. It reads how much power the processor draws, which Windows reports without any extra driver, and learns from normal use how your laptop turns that into heat and gets rid of it. Then it picks the slowest fan speed that keeps the temperature below its target. Short bursts go into the heatsink without any fan noise. Lasting work gets air before it is hot.
 
-> **This is new.** The heat model was checked against recordings from a real Latitude 5540, but the autopilot itself has only run in simulation so far.
+> **This is new and has only run for ten minutes on one real laptop so far,** a Latitude 5540, with Balanced and Ultra. Quiet and Cool have only run in simulation. If you try it, please tell us how it does.
 
 **To use it:**
 

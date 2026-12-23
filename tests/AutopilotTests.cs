@@ -44,9 +44,10 @@ namespace FanControl.DellWmiPlugin.Tests
         }
 
         [Theory]
-        [InlineData("latitude-5540-steps.csv")]
-        [InlineData("latitude-5540-fan-speeds.csv")]
-        public void Simulated_heat_is_that_of_the_real_laptop(string file)
+        [InlineData("latitude-5540-steps.csv", 1.2)]
+        [InlineData("latitude-5540-fan-speeds.csv", 1.2)]
+        [InlineData("latitude-5540-autopilot.csv", 2)] // the simulation was fitted to the other two only
+        public void Simulated_heat_is_that_of_the_real_laptop(string file, double limit)
         {
             var rec = HeatRecording.Load(file, 4000);
             // Where the heat was at the start is not in the recording, so the best start counts.
@@ -62,7 +63,7 @@ namespace FanControl.DellWmiPlugin.Tests
                 return Math.Sqrt(sum / rec.Points.Count);
             });
             _output.WriteLine("SIM " + file + ": typically off by " + best.ToString("0.00") + " C");
-            Assert.True(best < 1.2, "off by " + best);
+            Assert.True(best < limit, "off by " + best);
         }
 
         [Theory]

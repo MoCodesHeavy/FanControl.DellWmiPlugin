@@ -45,6 +45,23 @@ Degrees per watt of the heatsink at full air, one value a day, noted only while 
 - **Cooling in proportion to fan speed:** good forecasts, but its degrees per watt depended on which speeds were in use, so dust went unnoticed.
 - **Comparing with the first week:** the first days are still spent learning.
 
+## First run on a real laptop
+
+Latitude 5540, ten minutes, two minutes of the same 24 W for each mode (`tests/recordings/latitude-5540-autopilot.csv`):
+
+| | Balanced | Ultra |
+|---|---|---|
+| Near full speed after | 65 s | 19 s |
+| Average while working | 65.7 °C | 63.5 °C |
+| At the end | 70.6 °C | 69.2 °C |
+| Afterwards | slows down over a minute and a half, then stops | full speed for at least another minute |
+
+Ultra started 2 °C cooler, because its fan never stops. In the end both run at full speed, so the lasting difference is small: the fan sets the limit, not the mode.
+
+The model learned from scratch during the run and was off by 0.8 °C at 30 seconds ahead. The simulated Latitude used in the tests, fitted to the two older recordings, is typically off by 1.6 °C on this one.
+
+FanControl accepts a Linear curve from 0 to 100 °C with a hysteresis of 0, and the fan follows it.
+
 ## What simulation can't show
 
 How it sounds, whether the power counter exists on other models, and how it does over months. The simulated heat was fitted to one laptop. The made-up ones vary its numbers, not its nature.
