@@ -1,6 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using FanControl.Plugins;
 
 namespace FanControl.DellWmiPlugin
@@ -8,32 +12,44 @@ namespace FanControl.DellWmiPlugin
     /// <summary>
     /// FanControl plugin for Dell machines whose SMM BIOS is only reachable over ACPI-WMI
     /// (the stock Dell plugin uses the legacy I/O-port interface, which these models lack).
-    /// Exposes fan RPM, BIOS temperature sensors, and a 3-level fan control per fan.
+    /// Exposes fan RPM, BIOS temperature sensors and a control per fan. The first time it runs on a
+    /// laptop it measures what each fan stage does, and drives the fans by what it found.
     /// </summary>
     public sealed class DellWmiPlugin : IPlugin2, IDisposable
     {
-        private const int MaxFans = 4;
-        private const int MaxTemps = 10;
-        private const int FanMaxState = 2;          // off / low / high (state 3 == 2 on the 5540)
-        private const int FailsafeCpuTemp = 95;     // °C: force high regardless of the curve
-        private const int ReassertAfterUpdates = 20; // ~20 s of persistent mismatch
-
-        private static readonly string[] TempLabels = { "CPU", "GPU", "SODIMM", "Other", "Ambient", "Other" };
-
         private readonly IPluginLogger _logger;
-        private DellSmm _smm;
-        private readonly List<FanChannel> _fans = new List<FanChannel>();
-        private readonly List<TempChannel> _temps = new List<TempChannel>();
-        private TempChannel _cpuTemp;
-        private bool _manualMode;
+        private readonly IPluginDialog _dialog;
+        private readonly Func<ISmm> _openSmm;
+        private readonly Func<Machine> _identify;
+        private readonly Func<double> _clock;
+        private readonly ScanStore _store;
+
+        private readonly object _lock = new object();
+        private ISmm _smm;
+        private Machine _machine;
+        private FanHardware _hw;
+        private FanController _control;
+        private FanScanner _scanner;
         private bool _exitHookAdded;
-        private readonly object _ctl = new object();
+        private string _message;
+        private bool _marked;
+        private bool _strandedTold;
 
-        public DellWmiPlugin() { }
+        public DellWmiPlugin() : this(null, null) { }
 
-        public DellWmiPlugin(IPluginLogger logger)
+        public DellWmiPlugin(IPluginLogger logger) : this(logger, null) { }
+
+        public DellWmiPlugin(IPluginLogger logger, IPluginDialog dialog)
+            : this(logger, dialog, DellSmm.Open, Machine.Identify, OwnFolder(), SecondsSinceStart()) { }
+
+        internal DellWmiPlugin(IPluginLogger logger, IPluginDialog dialog, Func<ISmm> openSmm, Func<Machine> identify, string folder, Func<double> clock)
         {
             _logger = logger;
+            _dialog = dialog;
+            _openSmm = openSmm;
+            _identify = identify;
+            _store = new ScanStore(folder);
+            _clock = clock;
         }
 
         public string Name => "Dell WMI";
@@ -41,284 +57,313 @@ namespace FanControl.DellWmiPlugin
         public void Initialize()
         {
             Close();
-            try
+            lock (_lock)
             {
-                _smm = DellSmm.Open();
-                if (!_smm.VerifySignature())
+                try
                 {
-                    Log("Dell SMM signature not returned over WMI; plugin disabled.");
-                    _smm.Dispose();
-                    _smm = null;
-                    return;
+                    _smm = _openSmm();
+                    if (!VerifySignature(_smm))
+                    {
+                        Log("Dell SMM signature not returned over WMI; plugin disabled.");
+                        CloseSmm();
+                        return;
+                    }
+
+                    _machine = _identify();
+                    _hw = new FanHardware(_smm, BiosSwitch.For(_machine.Model));
+                    Log("Initialized on " + _machine + ": " + _hw.Fans.Count + " fan(s), " + _hw.Temps.Count + " temperature sensor(s).");
+                    PrepareScan();
+
+                    if (!_exitHookAdded)
+                    {
+                        AppDomain.CurrentDomain.ProcessExit += (s, e) => Close();
+                        _exitHookAdded = true;
+                    }
                 }
-
-                DetectFans();
-                DetectTemps();
-                Log(string.Format("Initialized: {0} fan(s), {1} temperature sensor(s).", _fans.Count, _temps.Count));
-
-                if (!_exitHookAdded)
+                catch (Exception ex)
                 {
-                    AppDomain.CurrentDomain.ProcessExit += (s, e) => RestoreAuto();
-                    _exitHookAdded = true;
+                    Log("Initialize failed: " + ex.Message);
+                    CloseSmm();
                 }
-            }
-            catch (Exception ex)
-            {
-                Log("Initialize failed: " + ex.Message);
-                _smm?.Dispose();
-                _smm = null;
             }
         }
 
         public void Load(IPluginSensorsContainer container)
         {
-            if (_smm == null)
+            if (_hw == null)
                 return;
 
-            foreach (var fan in _fans)
+            foreach (var fan in _hw.Fans)
             {
                 container.FanSensors.Add(new FanSensor(fan));
                 container.ControlSensors.Add(new ControlSensor(this, fan));
             }
-            foreach (var t in _temps)
+            foreach (var t in _hw.Temps)
                 container.TempSensors.Add(new TempSensor(t));
         }
 
         public void Update()
         {
-            if (_smm == null)
-                return;
-
-            try
+            lock (_lock)
             {
-                foreach (var t in _temps)
-                    t.Value = ReadTemp(t.Index);
-
-                foreach (var fan in _fans)
+                if (_hw == null)
+                    return;
+                try
                 {
-                    uint v;
-                    fan.Rpm = _smm.TryCall(DellSmm.GetFanSpeed, (uint)fan.Index, out v) ? (float?)((v & 0xFFFF) * fan.Multiplier) : null;
-                    fan.State = _smm.TryCall(DellSmm.GetFanState, (uint)fan.Index, out v) ? (int?)(v & 0xFF) : null;
+                    _hw.Poll();
+                    if (_scanner != null)
+                        Scan();
+                    if (!Scanning)
+                        _control.Tick(_clock());
+                    ClearMarker();
+                    ReportStranded();
+                    ShowMessage();
                 }
-
-                lock (_ctl)
-                    ApplyControl();
-            }
-            catch (Exception ex)
-            {
-                Log("Update failed: " + ex.Message);
+                catch (Exception ex)
+                {
+                    Log("Update failed: " + ex.Message);
+                    StopScan(ex.Message);
+                }
             }
         }
 
         public void Close()
         {
-            RestoreAuto();
-            _fans.Clear();
-            _temps.Clear();
-            _cpuTemp = null;
-            if (_smm != null)
+            // All under one lock, so that no update gets in between and takes the fans again.
+            lock (_lock)
             {
-                _smm.Dispose();
-                _smm = null;
+                if (_hw != null)
+                    LetGo();
+                CloseSmm();
             }
         }
 
         public void Dispose() => Close();
 
-        // ---- control -------------------------------------------------------------
+        // ---- scan ----------------------------------------------------------------
 
-        internal void RequestLevel(FanChannel fan, float percent)
+        private bool Scanning => _scanner != null && _scanner.State == ScanState.Running;
+
+        private void PrepareScan()
         {
-            lock (_ctl)
+            _scanner = null;
+            _marked = false;
+            string step = _store.TakeInterruptedStep();
+            if (step != null)
             {
-                fan.RequestedPercent = percent;
-                fan.RequestedLevel = PercentToLevel(fan, percent);
-                ApplyControl();
+                if (step != FanScanner.Listening)
+                    _hw.RecoverFromCrash();
+                Tell("The last fan scan was cut off during \"" + step + "\". " + (_hw.WithBios ? "The fans are back under BIOS control. " : "") +
+                    "The plugin will not scan again by itself.\n\nTo try again, delete this file and restart FanControl:\n" + _store.InterruptedFile +
+                    "\n\nIf the laptop froze or restarted during the scan, please report the step named above instead.");
             }
+
+            string problem;
+            var scan = _store.Load(_machine.Model, _machine.Bios, out problem);
+            if (problem != null)
+                Log("Ignoring the saved fan scan: " + problem + ".");
+            UsePlansFrom(scan);
+
+            if (scan == null && (step != null || _store.WasInterrupted))
+                Log("No fan scan, because an earlier one was cut off. Delete " + _store.InterruptedFile + " to allow it.");
+            else if (scan == null)
+                _scanner = new FanScanner(_hw, LetGoForScan, Mark, Log);
         }
 
-        internal void ReleaseControl(FanChannel fan)
+        /// <summary>A FanControl that was killed earlier may have left the fans at a stage, so the BIOS is told either way.</summary>
+        private bool LetGoForScan()
         {
-            lock (_ctl)
+            if (_hw.WithBios)
+                _hw.BeUnsure();
+            return _control.Release();
+        }
+
+        private void Scan()
+        {
+            var state = _scanner.Tick(_clock());
+            if (state == ScanState.Finished)
             {
-                fan.RequestedPercent = null;
-                fan.RequestedLevel = null;
-                if (_fans.All(f => f.RequestedLevel == null))
-                    RestoreAuto();
+                var scan = _scanner.Result;
+                _scanner = null;
+                Finish(scan);
             }
+            else if (state == ScanState.GaveUp)
+                _scanner = null;
         }
 
-        private void ApplyControl()
+        private void Finish(ScanResult scan)
         {
-            if (_smm == null || _fans.All(f => f.RequestedLevel == null))
-                return;
+            scan.Model = _machine.Model;
+            scan.Bios = _machine.Bios;
+            scan.Plugin = typeof(DellWmiPlugin).Assembly.GetName().Version.ToString(3);
+            scan.Date = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            UsePlansFrom(scan);
 
-            bool failsafe = _cpuTemp != null && _cpuTemp.Value.HasValue && _cpuTemp.Value.Value >= FailsafeCpuTemp;
-
-            foreach (var fan in _fans)
+            string where;
+            try
             {
-                if (fan.RequestedLevel == null)
-                    continue;
-
-                int target = failsafe ? FanMaxState : fan.RequestedLevel.Value;
-
-                if (_manualMode && fan.LastSent == target)
-                {
-                    // The reported state ramps toward the target over several seconds, so only treat a
-                    // mismatch as "BIOS took control back" (e.g. after sleep) if it persists.
-                    fan.MismatchCount = fan.State.HasValue && fan.State != target ? fan.MismatchCount + 1 : 0;
-                    if (fan.MismatchCount < ReassertAfterUpdates)
-                        continue;
-                    _manualMode = false;
-                    Log("Fan state drifted from target; re-asserting manual control.");
-                }
-                fan.MismatchCount = 0;
-
-                if (!_manualMode)
-                {
-                    uint r;
-                    if (_smm.TryCall(DellSmm.DisableAutoFan, 0, out r))
-                        _manualMode = true;
-                    else
-                        Log("BIOS rejected disable-auto-fan command.");
-                }
-
-                uint res;
-                if (_smm.TryCall(DellSmm.SetFanState, (uint)fan.Index | ((uint)target << 8), out res))
-                    fan.LastSent = target;
+                _store.Save(scan, ReportHtml.Write(scan));
+                where = "Full report, which you can also share to help other owners of this laptop:\n" + _store.ReportFile;
             }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                where = "The report could not be saved (" + ex.Message + "), so the scan will run again next time.";
+            }
+
+            if (!scan.SwitchAccepted)
+                Tell("This laptop's BIOS refused to hand over fan control, so the fans were not scanned.\n\n" + where);
+            else if (scan.Fans.All(f => LevelPlan.From(f) == null))
+                Tell("The fans did not follow the stages set during the scan. The plugin keeps to its standard settings.\n\n" + where);
+            else
+                Tell("Your fans have been measured. Curves now work like this:\n\n" +
+                    string.Join("\n", _hw.Fans.Select(f => "Fan " + (f.Index + 1) + ": " + _control.PlanFor(f).Describe())) +
+                    "\n\nIf you already had a curve, please check that it still does what you want.\n\n" + where);
         }
 
-        private void RestoreAuto()
+        private void UsePlansFrom(ScanResult scan)
         {
-            lock (_ctl)
-                RestoreAutoCore();
+            var old = _control;
+            _control = new FanController(_hw, scan, Log);
+            if (old != null)
+                foreach (var fan in _hw.Fans)
+                    _control.Request(fan, old.RequestedFor(fan));
         }
 
-        private void RestoreAutoCore()
+        private void Mark(string step)
         {
-            if (!_manualMode || _smm == null)
+            _marked = true;
+            _store.Checkpoint(step);
+        }
+
+        /// <summary>The marker outlives the scan until somebody looks after the fans again: the BIOS or a curve.</summary>
+        private void ClearMarker()
+        {
+            if (!_marked || Scanning || !(_hw.WithBios || _control.Driving))
                 return;
             try
             {
-                uint r;
-                _smm.TryCall(DellSmm.EnableAutoFan, 0, out r);
+                _store.ClearCheckpoint();
+                _marked = false;
             }
-            catch { /* best effort */ }
-            _manualMode = false;
-            foreach (var f in _fans)
-                f.LastSent = null;
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { /* locked; next time */ }
         }
 
-        private static int PercentToLevel(FanChannel fan, float percent)
+        private void StopScan(string reason)
         {
-            percent = Math.Max(0, Math.Min(100, percent));
-            if (fan.NominalRpm != null && fan.NominalRpm[FanMaxState] > 0)
+            _scanner?.Stop(reason);
+        }
+
+        // ---- control -------------------------------------------------------------
+
+        internal void Request(FanChannel fan, float? percent)
+        {
+            lock (_lock)
             {
-                // Pick the fan state whose nominal RPM is closest to the requested share of max RPM.
-                float target = percent / 100f * fan.NominalRpm[FanMaxState];
-                int best = 0;
-                float bestDiff = float.MaxValue;
-                for (int s = 0; s <= FanMaxState; s++)
+                if (_control == null || !_control.Knows(fan) || _control.RequestedFor(fan) == percent)
+                    return;
+                _control.Request(fan, percent);
+                if (Scanning)
+                    return; // applied when the scan is over
+                try
                 {
-                    float diff = Math.Abs(fan.NominalRpm[s] - target);
-                    if (diff < bestDiff) { bestDiff = diff; best = s; }
+                    _control.Apply(_clock());
                 }
-                return best;
-            }
-            return percent < 33.34f ? 0 : percent < 66.67f ? 1 : 2;
-        }
-
-        // ---- detection -------------------------------------------------------------
-
-        private void DetectFans()
-        {
-            for (int i = 0; i < MaxFans; i++)
-            {
-                uint v;
-                if (!_smm.TryCall(DellSmm.GetFanState, (uint)i, out v))
-                    continue;
-
-                var fan = new FanChannel { Index = i, Multiplier = 30 };
-                var nominal = new int[FanMaxState + 1];
-                bool ok = true;
-                for (int s = 0; s <= FanMaxState; s++)
+                catch (Exception ex)
                 {
-                    uint n;
-                    if (!_smm.TryCall(DellSmm.GetNomSpeed, (uint)i | ((uint)s << 8), out n)) { ok = false; break; }
-                    nominal[s] = (int)(n & 0xFFFF);
-                    if (nominal[s] > 1000)
-                        fan.Multiplier = 1; // same auto-detect rule as the Linux driver
+                    Log("Setting fan " + (fan.Index + 1) + " failed: " + ex.Message);
                 }
-                if (ok)
-                {
-                    for (int s = 0; s <= FanMaxState; s++)
-                        nominal[s] *= fan.Multiplier;
-                    fan.NominalRpm = nominal;
-                }
-                _fans.Add(fan);
             }
         }
 
-        private void DetectTemps()
+        internal float? PercentFor(FanChannel fan)
         {
-            for (int i = 0; i < MaxTemps; i++)
+            lock (_lock)
             {
-                uint type;
-                string label = null;
-                if (_smm.TryCall(DellSmm.GetTempType, (uint)i, out type))
-                    label = TempLabels[Math.Min((int)(type & 0xFF), TempLabels.Length - 1)];
-
-                if (ReadTemp(i) == null && label == null)
-                    continue;
-
-                var t = new TempChannel { Index = i, Label = (label ?? "Sensor") + " " + (i + 1) };
-                _temps.Add(t);
-                if (_cpuTemp == null && (label == "CPU" || (label == null && i == 0)))
-                    _cpuTemp = t;
-            }
-        }
-
-        private float? ReadTemp(int index)
-        {
-            uint v;
-            if (!_smm.TryCall(DellSmm.GetTemp, (uint)index, out v))
-                return null;
-            int t = (int)(v & 0xFF);
-            if (t == 0x99)
-            {
-                System.Threading.Thread.Sleep(100);
-                if (!_smm.TryCall(DellSmm.GetTemp, (uint)index, out v))
+                if (_control == null || !_control.Knows(fan))
                     return null;
-                t = (int)(v & 0xFF);
+                return _control.RequestedFor(fan) ?? _control.PlanFor(fan).PercentOf(fan.Rpm);
             }
-            return t > 127 || t == 0 ? (float?)null : t;
+        }
+
+        private void LetGo()
+        {
+            StopScan("FanControl is closing.");
+            if (_control != null && !_control.Release())
+            {
+                Log("The BIOS does not take its fans back. They stay at full speed until the laptop is restarted.");
+                try { _control.FullSpeed(); }
+                catch (Exception ex) { Log("Setting full speed failed: " + ex.Message); }
+            }
+            ClearMarker();
+        }
+
+        private void ReportStranded()
+        {
+            if (_control.Stranded && !_strandedTold)
+                Tell("The BIOS does not take its fans back. To be safe, they run at full speed until it does. " +
+                    "If they stay loud, restart the laptop, and please report this as an issue.");
+            _strandedTold = _control.Stranded;
+        }
+
+        // ---- housekeeping --------------------------------------------------------
+
+        private void CloseSmm()
+        {
+            _smm?.Dispose();
+            _smm = null;
+            _hw = null;
+            _control = null;
+            _scanner = null;
+        }
+
+        private static bool VerifySignature(ISmm smm)
+        {
+            foreach (var cmd in new[] { DellSmm.GetSignature1, DellSmm.GetSignature2 })
+            {
+                uint eax, edx;
+                if (smm.TryCall(cmd, 0, out eax, out edx) && eax == 0x44494147u && edx == 0x44454C4Cu) // "DIAG" / "DELL"
+                    return true;
+            }
+            return false;
+        }
+
+        private static string OwnFolder()
+        {
+            string dll = typeof(DellWmiPlugin).Assembly.Location;
+            return string.IsNullOrEmpty(dll) ? AppContext.BaseDirectory : Path.GetDirectoryName(dll);
+        }
+
+        private static Func<double> SecondsSinceStart()
+        {
+            // On Windows this keeps counting while the laptop sleeps, which is how the scan notices sleep.
+            var clock = Stopwatch.StartNew();
+            return () => clock.Elapsed.TotalSeconds;
         }
 
         private void Log(string message)
         {
             try { _logger?.Log("[Dell WMI] " + message); } catch { }
         }
-    }
 
-    internal sealed class FanChannel
-    {
-        public int Index;
-        public int Multiplier;
-        public int[] NominalRpm;
-        public float? Rpm;
-        public int? State;
-        public float? RequestedPercent;
-        public int? RequestedLevel;
-        public int? LastSent;
-        public int MismatchCount;
-    }
+        private void Tell(string message)
+        {
+            Log(message.Replace("\n\n", " ").Replace('\n', ' '));
+            _message = message; // shown at the next update: during start-up FanControl has no window yet
+        }
 
-    internal sealed class TempChannel
-    {
-        public int Index;
-        public string Label;
-        public float? Value;
+        private void ShowMessage()
+        {
+            string message = _message;
+            _message = null;
+            if (_dialog == null || message == null)
+                return;
+            // On another thread, so a dialog left open can never hold up fan control.
+            Task.Run(async () =>
+            {
+                try { await _dialog.ShowMessageDialog(message); }
+                catch (Exception ex) { Log("Could not show a message: " + ex.Message); }
+            });
+        }
     }
 
     internal sealed class FanSensor : IPluginSensor
@@ -357,24 +402,8 @@ namespace FanControl.DellWmiPlugin
         public string PairedFanSensorId => "DellWmi/Fan" + (_fan.Index + 1);
         public float? Value { get; private set; }
 
-        public void Update()
-        {
-            if (_fan.RequestedPercent.HasValue)
-            {
-                Value = _fan.RequestedPercent;
-            }
-            else if (_fan.State.HasValue && _fan.NominalRpm != null && _fan.NominalRpm[_fan.NominalRpm.Length - 1] > 0)
-            {
-                int s = Math.Min(_fan.State.Value, _fan.NominalRpm.Length - 1);
-                Value = 100f * _fan.NominalRpm[s] / _fan.NominalRpm[_fan.NominalRpm.Length - 1];
-            }
-            else
-            {
-                Value = null;
-            }
-        }
-
-        public void Set(float val) => _plugin.RequestLevel(_fan, val);
-        public void Reset() => _plugin.ReleaseControl(_fan);
+        public void Update() => Value = _plugin.PercentFor(_fan);
+        public void Set(float val) => _plugin.Request(_fan, val);
+        public void Reset() => _plugin.Request(_fan, null);
     }
 }

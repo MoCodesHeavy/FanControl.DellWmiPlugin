@@ -1,0 +1,132 @@
+Dell WMI fan scan, format 1
+model: Simulated laptop that holds the BIOS speed
+bios: 1.35.0
+plugin: 1.1.0
+date: 2026-12-22
+bios switch: 30A3/31A3 accepted
+
+fan 1
+  bios control: 3202
+  bios control, taken: 3206
+  stage 0: listed 0, measured ?, reads ? -> off
+  stage 1: listed 2500, measured 2500, reads 1 -> level
+  stage 2: listed 4900, measured 4902, reads 2 -> level
+  stage 3: listed 6600, measured 6604, reads 3 -> level
+  between 1 and 2 after 0 s of BIOS control: aimed 3701, got 4898 -> not held
+  between 1 and 2 after 1 s of BIOS control: aimed 3701, got 3202 -> level
+
+fan 2
+  bios control: 3199
+  bios control, taken: 3203
+  stage 0: listed 0, measured ?, reads ? -> off
+  stage 1: listed 2500, measured 2507, reads 1 -> level
+  stage 2: listed 4900, measured 4909, reads 2 -> level
+  stage 3: listed 6600, measured 6591, reads 3 -> level
+  between 1 and 2 after 0 s of BIOS control: aimed 3708, got 4905 -> not held
+  between 1 and 2 after 1 s of BIOS control: aimed 3708, got 3199 -> level
+
+trace (second: rpm per fan)
+  [BIOS control]
+  0: 3199 3206
+  1: 3213 3220
+  2: 3186 3193
+  3: 3200 3207
+  4: 3214 3180
+  5: 3187 3194
+  6: 3201 3208
+  7: 3215 3181
+  8: 3188 3195
+  9: 3202 3209
+  10: 3216 3182
+  11: 3189 3196
+  [Taking control]
+  12: 3203 3210
+  13: 3217 3183
+  14: 3190 3197
+  15: 3204 3211
+  16: 3218 3184
+  17: 3191 3198
+  18: 3205 3212
+  19: 3219 3185
+  20: 3192 3199
+  21: 3206 3213
+  22: 3220 3186
+  23: 3193 3200
+  [Stage 1]
+  24: 3207 3214
+  25: 2480 2487
+  26: 2494 2501
+  27: 2508 2515
+  28: 2481 2488
+  29: 2495 2502
+  30: 2509 2516
+  31: 2482 2489
+  32: 2496 2503
+  33: 2510 2517
+  34: 2483 2490
+  35: 2497 2504
+  [Stage 2]
+  36: 2511 2518
+  37: 3584 3591
+  38: 4698 4705
+  39: 4912 4919
+  40: 4885 4892
+  41: 4899 4906
+  [Stage 3]
+  42: 4913 4920
+  43: 5986 5993
+  44: 6600 6607
+  45: 6614 6580
+  46: 6587 6594
+  47: 6601 6608
+  [Back to stage 1]
+  48: 6615 6581
+  49: 5788 5795
+  50: 5002 5009
+  51: 4216 4182
+  52: 3389 3396
+  53: 2603 2610
+  54: 2517 2483
+  55: 2490 2497
+  56: 2504 2511
+  [Holding a speed in between]
+  57: 2518 2484
+  58: 3591 3598
+  59: 4705 4712
+  60: 4919 4885
+  61: 4892 4899
+  62: 4906 4913
+  63: 4920 4886
+  64: 4893 4900
+  65: 4907 4914
+  66: 4880 4887
+  67: 4894 4901
+  68: 4908 4915
+  69: 4881 4888
+  70: 4895 4902
+  [Back to stage 1]
+  71: 4909 4916
+  72: 4082 4089
+  73: 3296 3303
+  74: 2510 2517
+  75: 2483 2490
+  76: 2497 2504
+  77: 2511 2518
+  [Holding a speed in between]
+  78: 2484 2491
+  79: 3598 3605
+  80: 3212 3219
+  81: 3185 3192
+  82: 3199 3206
+  83: 3213 3220
+  84: 3186 3193
+  85: 3200 3207
+  86: 3214 3180
+  87: 3187 3194
+  88: 3201 3208
+  89: 3215 3181
+  90: 3188 3195
+  91: 3202 3209
+  92: 3216 3182
+  93: 3189 3196
+  94: 3203 3210
