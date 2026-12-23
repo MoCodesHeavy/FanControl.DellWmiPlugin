@@ -28,6 +28,7 @@ namespace FanControl.DellWmiPlugin
                 .Replace("{{headline}}", E(Headline(scan, plans)))
                 .Replace("{{ranges}}", Ranges(scan, plans))
                 .Replace("{{smooth}}", scan.SwitchAccepted && !scan.SmoothTested && plans.Any(p => FanScanner.WideGaps(p).Count > 0) ? HowToGetSmoothSpeeds : "")
+                .Replace("{{autopilot}}", plans.Any(p => p != null) ? HowToUseTheAutopilot : "")
                 .Replace("{{chart}}", Chart(scan))
                 .Replace("{{stages}}", Stages(scan))
                 .Replace("{{share}}", E(IssueLink(scan, text)))
@@ -225,6 +226,10 @@ namespace FanControl.DellWmiPlugin
             "This is new, so it is off until you ask for it. Create an empty file named <code>" + ScanStore.SmoothFileName + "</code> next to the plugin's DLL and restart FanControl. " +
             "It then scans the fans again and only uses smooth speeds if they work on this laptop. To go back, delete the file and restart FanControl.</p>";
 
+        private const string HowToUseTheAutopilot = "<h3>Don't want to tune a curve?</h3><p>Let the <b>autopilot</b> do it. It learns how this laptop warms up and cools down, and picks the slowest fan speed that keeps it cool. " +
+            "In FanControl, create a Linear curve from 0 °C, 0% to 100 °C, 100%, choose <b>Dell Autopilot Balanced</b> as its temperature source, and use that curve for the fan. " +
+            "Quiet lets the laptop get warmer, Cool keeps it cooler.</p>";
+
         private const string Page = """
 <!DOCTYPE html>
 <html lang="en">
@@ -290,6 +295,7 @@ summary { cursor:pointer; }
 <p class="note">The fan runs at the nearest speed it has. Put flat parts of a curve at the "aim for" value, well inside a range, so small temperature changes don't switch speeds.</p>
 <div class="scroll">{{ranges}}</div>
 {{smooth}}
+{{autopilot}}
 </section>
 <section>
 <h2>What happened during the scan</h2>

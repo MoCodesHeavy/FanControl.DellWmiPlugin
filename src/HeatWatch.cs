@@ -17,7 +17,7 @@ namespace FanControl.DellWmiPlugin
         private const float BurstMargin = 2;        // ...and this much less before the fans may slow down
         private const int Soon = 45, Calm = 150, ForecastSeconds = 20;
         private const int BlindAfter = 5;
-        private const float FirmEnough = 0.15f;     // doubt about degrees per watt, as a share of it
+        private const float FirmEnough = 0.25f;     // doubt about degrees per watt, as a share of it
 
         private readonly IPowerMeter _meter;
         private readonly string _laptop;

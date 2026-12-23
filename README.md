@@ -10,7 +10,9 @@ The built-in Dell plugin talks to the BIOS through the old I/O-port SMM interfac
 - **Fan control** per fan, paired automatically with its RPM sensor
 - **An automatic fan scan** that finds out which speeds your laptop really has, and a report that shows them
 - **Smooth speeds** (new, off by default): fan speeds *between* the BIOS's fixed stages, on laptops where the scan shows that it works
-- **BIOS temperature sensors** (CPU and board sensors)
+- **An autopilot** (new): it learns how your laptop warms up and cools down, and picks the slowest fan speed that keeps it cool
+- **A cooling check** (new): it tells you when the laptop cools clearly worse than it used to, for example because of dust
+- **BIOS temperature sensors** (CPU and board sensors), plus processor power and a heat forecast where Windows reports the power
 
 No kernel driver is installed. Everything goes through Dell's own WMI interface.
 
@@ -79,6 +81,7 @@ You'll find these files next to the plugin's DLL:
 | `DellWmi.scan.txt` | The same results as text, which the plugin reads at every start |
 | `DellWmi.scan.interrupted` | Only there if a scan was cut off, for example by a crash. Delete it to allow another scan |
 | `DellWmi.fans.taken` | Only there while a curve controls the fans. It tells the next start whether they were given back |
+| `DellWmi.heat.txt` | What the [autopilot](#autopilot) has learned about your laptop. Delete it to start learning afresh |
 | `DellWmi.smooth.txt` | Only there if you create it, to ask for [smooth speeds](#smooth-speeds) |
 
 The report has a button that opens a GitHub issue with the results filled in. They contain the laptop model, the BIOS version and fan speeds, but no service tag or personal data. Nothing is sent until you submit the issue.
@@ -114,9 +117,44 @@ The scan tests every wide gap between two stages and only uses smooth speeds whe
 
 While a speed in between is in use, the fan speed moves up and down a little (by up to 330 RPM on the Latitude), and the plugin sends up to 40 stage changes a minute. The stages themselves run exactly as before.
 
+## Autopilot
+
+A fan curve only knows how hot it is *now*. So it speeds up for every short burst of work, although a fan can't cool a chip that quickly, and it is late when the work lasts.
+
+The autopilot looks ahead. It reads how much power the processor draws, which Windows reports without any extra driver, and learns from normal use how your laptop turns that into heat and gets rid of it. Then it picks the slowest fan speed that keeps the temperature below its target. Short bursts go into the heatsink without any fan noise. Lasting work gets air before it is hot.
+
+> **This is new.** The heat model was checked against recordings from a real Latitude 5540, but the autopilot itself has only run in simulation so far.
+
+**To use it:**
+
+1. In FanControl, add a **Linear** curve from 0 °C, 0% to 100 °C, 100%.
+2. As its temperature source, choose one of these:
+
+| Sensor | Keeps the processor below about | Good for |
+|---|---|---|
+| Dell Autopilot Quiet | 80 °C, short bursts up to about 92 °C | Silence. The fan is often off |
+| **Dell Autopilot Balanced** | 70 °C, short bursts up to about 80 °C | Most people |
+| Dell Autopilot Cool | 60 °C, short bursts up to about 75 °C | A cool laptop. The fan runs most of the time |
+
+3. Use that curve for the fan. Your old curve stays in the list, so you can switch back at any time.
+
+The sensor's value is not a temperature but the fan percentage the autopilot wants. If the laptop does more work than its fan can cool, it gets hotter than the target with any setting. The fan then runs at full speed.
+
+It needs a few minutes of use to learn the basics and keeps learning after that. Until then, and on laptops that don't report their power, it goes by the temperature and its trend, like a careful curve.
+
+Two more sensors appear if your laptop reports its power. You can use them for curves of your own:
+
+- **Dell Heat Forecast:** the temperature to expect in about 20 seconds
+- **Dell CPU Power (W):** what the processor draws, in watts, although FanControl shows it as °C
+
+### Cooling check
+
+The plugin also notes, day by day, how many degrees each watt adds at the same fan speed. A warm room or hard work doesn't change that number, but dust does. If it gets about a third worse than in its best week, FanControl shows a message once. This needs at least twelve days of use, and power readings.
+
 ## Safety
 
 - **Emergency override:** if the BIOS CPU sensor reaches **95 °C**, all fans go to their fastest measured speed regardless of your curve, until the CPU is back to 90 °C.
+- **Autopilot:** if the temperature gets 10 °C over its target or reaches 90 °C, it asks for full speed whatever its forecast says. It does the same if the temperature can't be read. If its forecasts turn out wrong, it goes by temperature alone.
 - **During the scan:** if any sensor reaches 85 °C, the CPU temperature can't be read or the laptop goes to sleep, the scan stops and the BIOS takes over. The plugin tries again later.
 - **If a scan is cut off:** the plugin notes each step before taking it. If FanControl or the laptop crashes during the scan, the next start gives the fans back to the BIOS, tells you which step it was, and does not scan again by itself.
 - **Hand-back on exit:** when FanControl closes, or all controls are set back to automatic, the plugin re-enables the BIOS's own fan control.
@@ -151,7 +189,7 @@ The output is `src/bin/Release/net10.0/FanControl.DellWmiPlugin.dll`. The `lib` 
 dotnet test tests
 ```
 
-The tests run the plugin against a simulated laptop, so they need neither Windows nor a Dell. Reports from real laptops go into [`tests/reports`](tests/reports) and are checked on every build. They also run it on hundreds of made-up Dells with different fans and BIOSes. The design notes explain [how the scan decides](docs/superpowers/specs/2026-12-22-fan-scan-design.md) and [how smooth speeds work](docs/superpowers/specs/2026-12-23-smooth-speeds-design.md).
+The tests run the plugin against a simulated laptop, so they need neither Windows nor a Dell. Reports from real laptops go into [`tests/reports`](tests/reports) and are checked on every build. Heat recordings are in [`tests/recordings`](tests/recordings). They also run it on hundreds of made-up Dells with different fans, BIOSes and heatsinks. The design notes explain [how the scan decides](docs/superpowers/specs/2026-12-22-fan-scan-design.md), [how smooth speeds work](docs/superpowers/specs/2026-12-23-smooth-speeds-design.md) and [how the autopilot learns](docs/superpowers/specs/2026-12-23-autopilot-design.md).
 
 ## Credits
 
