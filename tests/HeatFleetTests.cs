@@ -90,7 +90,7 @@ namespace FanControl.DellWmiPlugin.Tests
                     // The same work with the fans at full speed all the time: nobody can do better.
                     var twin = new SimHeat { Capacity = d.Heat.Capacity, Still = d.Heat.Still, Air = d.Heat.Air, Bend = d.Heat.Bend, Room = d.Heat.Room, Rise = d.Heat.Rise, Delay = d.Heat.Delay, Sink = d.Heat.Sink, Chip = d.Heat.Chip };
                     var loud = watts.Select(w => { twin.Step(w, 1, 1); return twin.Temp; }).ToList();
-                    d.Run(watts.Length, i => watts[i], () => d.Sensor("Dell Autopilot " + pilot).Value);
+                    d.Run(watts.Length, i => watts[i], () => d.Sensor("Dell Autopilot " + pilot + " (fan %)").Value);
 
                     var model = HeatModel.Parse(null);
                     d.Close();
@@ -150,7 +150,7 @@ namespace FanControl.DellWmiPlugin.Tests
                         d.Start();
                         // Every day is different: some with hardly any work, some with nothing else.
                         double share = random.NextDouble(), now = l.Idle;
-                        d.Run(1800, i => now = i % 60 == 0 ? (random.NextDouble() < share ? l.Steady * (0.6 + 0.6 * random.NextDouble()) : l.Idle) : now, () => d.Sensor("Dell Autopilot Balanced").Value);
+                        d.Run(1800, i => now = i % 60 == 0 ? (random.NextDouble() < share ? l.Steady * (0.6 + 0.6 * random.NextDouble()) : l.Idle) : now, () => d.Sensor("Dell Autopilot Balanced (fan %)").Value);
                         d.Close();
                         d.Today = d.Today.AddDays(1);
                         if (day == clean - 1)

@@ -123,7 +123,7 @@ A fan curve only knows how hot it is *now*. So it speeds up for every short burs
 
 The autopilot looks ahead. It reads how much power the processor draws, which Windows reports without any extra driver, and learns from normal use how your laptop turns that into heat and gets rid of it. Then it picks the slowest fan speed that keeps the temperature below its target. Short bursts go into the heatsink without any fan noise. Lasting work gets air before it is hot.
 
-> **This is new and has only run for ten minutes on one real laptop so far,** a Latitude 5540, with Balanced and Ultra. Quiet and Cool have only run in simulation. If you try it, please tell us how it does.
+> **This is new and has only run for a few hours on one real laptop so far,** a Latitude 5540: nearly all of that with Ultra, and a few minutes with Balanced. Quiet and Cool have only run in simulation. If you try it, please tell us how it does.
 
 **To use it:**
 
@@ -132,14 +132,18 @@ The autopilot looks ahead. It reads how much power the processor draws, which Wi
 
 | Sensor | Keeps the processor below about | Good for |
 |---|---|---|
-| Dell Autopilot Quiet | 80 °C, short bursts up to about 92 °C | Silence. The fan is often off |
-| **Dell Autopilot Balanced** | 70 °C, short bursts up to about 80 °C | Most people |
-| Dell Autopilot Cool | 60 °C, short bursts up to about 75 °C | A cool laptop. The fan runs most of the time |
-| Dell Autopilot Ultra | As cool as the fan can keep it. It aims for 50 °C | Heavy work and gaming, if you don't mind the noise. The fan never stops, goes to full speed at the first sign of work and slows down late |
+| Dell Autopilot Quiet (fan %) | 80 °C, short bursts up to about 92 °C | Silence. The fan is often off |
+| **Dell Autopilot Balanced (fan %)** | 70 °C, short bursts up to about 80 °C | Most people |
+| Dell Autopilot Cool (fan %) | 60 °C, short bursts up to about 75 °C | A cool laptop. The fan runs most of the time |
+| Dell Autopilot Ultra (fan %) | As cool as the fan can keep it. It aims for 50 °C | Heavy work and gaming, if you don't mind the noise. The fan never stops, goes to full speed at the first sign of work and slows down late |
 
 3. Use that curve for the fan. Your old curve stays in the list, so you can switch back at any time.
 
-The sensor's value is not a temperature but the fan percentage the autopilot wants. If the laptop does more work than its fan can cool, it gets hotter than the target with any setting, Ultra included. The fan then runs at full speed.
+The sensor's value is **not a temperature** but the fan percentage the autopilot wants, although FanControl shows it as °C: 60 °C means 60%, and 1 °C means that the fan may stop. The real temperature is taken from the BIOS's own processor sensor.
+
+The autopilot looks at the processor only. If something else in your laptop needs air too, such as memory or a drive, add a **Mix** curve with the function **Max**, put the autopilot's curve and a curve of your own in it, and use that for the fan.
+
+If the laptop does more work than its fan can cool, it gets hotter than the target with any setting, Ultra included. The fan then runs at full speed.
 
 It needs a few minutes of use to learn the basics and keeps learning after that. Until then, and on laptops that don't report their power, it goes by the temperature and its trend, like a careful curve.
 

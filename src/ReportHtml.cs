@@ -227,7 +227,7 @@ namespace FanControl.DellWmiPlugin
             "It then scans the fans again and only uses smooth speeds if they work on this laptop. To go back, delete the file and restart FanControl.</p>";
 
         private const string HowToUseTheAutopilot = "<h3>Don't want to tune a curve?</h3><p>Let the <b>autopilot</b> do it. It learns how this laptop warms up and cools down, and picks the slowest fan speed that keeps it cool. " +
-            "In FanControl, create a Linear curve from 0 °C, 0% to 100 °C, 100%, choose <b>Dell Autopilot Balanced</b> as its temperature source, and use that curve for the fan. " +
+            "In FanControl, create a Linear curve from 0 °C, 0% to 100 °C, 100%, choose <b>Dell Autopilot Balanced (fan %)</b> as its temperature source, and use that curve for the fan. " +
             "Quiet lets the laptop get warmer, Cool keeps it cooler, and Ultra cools as hard as the fan can, noise or not.</p>";
 
         private const string Page = """

@@ -12,7 +12,7 @@ namespace FanControl.DellWmiPlugin.Tests
         private readonly ITestOutputHelper _output;
         public AutopilotTests(ITestOutputHelper output) { _output = output; }
 
-        private const string Quiet = "Dell Autopilot Quiet", Balanced = "Dell Autopilot Balanced", Cool = "Dell Autopilot Cool", Ultra = "Dell Autopilot Ultra";
+        private const string Quiet = "Dell Autopilot Quiet (fan %)", Balanced = "Dell Autopilot Balanced (fan %)", Cool = "Dell Autopilot Cool (fan %)", Ultra = "Dell Autopilot Ultra (fan %)";
 
         /// <summary>The curve in use on the real laptop: 34 to 60 °C, 0 to 100%.</summary>
         private static Func<float?> OwnCurve(Desk d) => () => Math.Max(0, Math.Min(100, (d.Sensor("Dell CPU 1").Value.Value - 34) / 26 * 100));
@@ -106,6 +106,30 @@ namespace FanControl.DellWmiPlugin.Tests
                     foreach (var d in new[] { quiet, balanced, cool })
                         Assert.True(d.Swings() <= own.Swings(), d.Swings() + " swings against " + own.Swings());
                 }
+            }
+        }
+
+        /// <summary>
+        /// FanControl shows every value as °C, so without a hint in the name a wish for no air looks like a broken
+        /// thermometer at 1 °C. The ids are in the users' saved curves and must stay as they are.
+        /// </summary>
+        [Fact]
+        public void Names_say_that_the_value_is_a_fan_percentage()
+        {
+            using (var d = new Desk())
+            {
+                d.Start();
+                var pilots = d.TempSensors.Where(s => s.Id.StartsWith("DellWmi/Autopilot")).ToList();
+                Assert.Equal(new[] { "DellWmi/AutopilotQuiet", "DellWmi/AutopilotBalanced", "DellWmi/AutopilotCool", "DellWmi/AutopilotUltra" }, pilots.Select(s => s.Id));
+                Assert.Equal(new[] { Quiet, Balanced, Cool, Ultra }, pilots.Select(s => s.Name));
+
+                // At rest on a cool laptop: three of them want no air, Ultra wants the slowest speed the fan has.
+                Learn(d);
+                d.Run(1200, t => 7, Pilot(d, Ultra));
+                Assert.Equal(1, d.Sensor(Quiet).Value);
+                Assert.Equal(1, d.Sensor(Balanced).Value);
+                Assert.InRange(d.Sensor(Ultra).Value.Value, 50, 70);
+                Assert.InRange(d.Rpms.Last(), 2300, 2700);
             }
         }
 

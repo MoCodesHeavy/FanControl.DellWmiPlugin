@@ -124,7 +124,7 @@ namespace FanControl.DellWmiPlugin
                 container.TempSensors.Add(new HeatSensor("Forecast", "Dell Heat Forecast", () => heat.Forecast));
             }
             foreach (var p in heat.Pilots)
-                container.TempSensors.Add(new HeatSensor("Autopilot" + p.Name, "Dell Autopilot " + p.Name, () => p.Percent.HasValue ? Math.Max(1, p.Percent.Value) : (float?)null));
+                container.TempSensors.Add(new HeatSensor("Autopilot" + p.Name, "Dell Autopilot " + p.Name + " (fan %)", () => p.Percent.HasValue ? Math.Max(1, p.Percent.Value) : (float?)null));
         }
 
         public void Update()

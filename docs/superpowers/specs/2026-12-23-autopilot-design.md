@@ -31,7 +31,7 @@ It checks itself: every five seconds it starts a forecast, lets it run for 30 se
 - **Without a forecast:** a ramp from 18 °C below the target to 4 °C above, with a longer rest before slowing down.
 - **Full speed** at 10 °C over the target, at 90 °C, or without a temperature.
 
-The four autopilots are offered as temperature sensors whose value is the wanted percentage. That way they are used only by those who choose them, and FanControl stays in charge. The value is never 0, because 0 usually means "no reading".
+The four autopilots are offered as temperature sensors whose value is the wanted percentage. That way they are used only by those who choose them, and FanControl stays in charge. The value is never 0, because 0 usually means "no reading". FanControl shows it as °C, which looked like a broken thermometer to the first user, so the names end in "(fan %)".
 
 A real fan takes its time to stop: the Latitude's needs 36 seconds from full speed and lingers at 1,980 RPM on the way. The check for a BIOS that took the fans back allows a minute for that.
 
@@ -65,3 +65,12 @@ FanControl accepts a Linear curve from 0 to 100 °C with a hysteresis of 0, and 
 ## What simulation can't show
 
 How it sounds, whether the power counter exists on other models, and how it does over months. The simulated heat was fitted to one laptop. The made-up ones vary its numbers, not its nature.
+
+### Ultra, five hours later
+
+Seen in FanControl's window and at the fan, with 20 seconds of work at about 25 W in between:
+
+- At rest at 8 W: processor at 40 °C, Ultra at 60%, fan at about 2,360 RPM. Quiet, Balanced and Cool all wanted the fan off.
+- After the work it left full speed within about 35 seconds and was below 3,000 RPM after about 85 seconds.
+- The BIOS's processor sensor follows short bursts slowly: it read 47 °C while the processor package read 69 °C, and 53 against 66 °C during the work. A few seconds later both agreed again within a few degrees. The autopilot steers by the slow one.
+- Memory was at 34 to 38 °C. The autopilot does not look at it.
