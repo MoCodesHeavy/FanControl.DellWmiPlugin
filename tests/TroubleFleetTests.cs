@@ -256,6 +256,8 @@ namespace FanControl.DellWmiPlugin.Tests
         private static void Check(Story s)
         {
             bool reachable = s.Desk.ControlSensors.Count > 0;
+            if (!reachable && !s.Out && !s.Rejects && !s.Sim.BiosInControl)
+                s.Problem("did not start, and nobody looks after the fans");
             if (!reachable || s.Out)
                 return;
             bool hot = s.Cpu >= 96 || s.Part >= 96;

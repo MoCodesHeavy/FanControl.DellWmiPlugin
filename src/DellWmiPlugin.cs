@@ -49,6 +49,9 @@ namespace FanControl.DellWmiPlugin
         private double _failingSince;
         private Rhythm _rhythm = new Rhythm();
         private int _breaks;
+        private bool _leftBehind;
+        private Watchdog _heir;
+        private double _heirAt;
         private IDisposable _sleep;
         private IGuard _guard;
         private bool _guardTold;
@@ -83,6 +86,8 @@ namespace FanControl.DellWmiPlugin
                     _restUntil = double.NegativeInfinity;
                     _slowSince = null;
                     _failures = 0;
+                    _leftBehind = false;
+                    _heir = null;
                     _rhythm = new Rhythm();
                     _breaks = -1;
                     Connect();
@@ -103,6 +108,7 @@ namespace FanControl.DellWmiPlugin
                 {
                     Log("Initialize failed: " + ex.Message);
                     CloseSmm();
+                    _leftBehind = !(ex is UnauthorizedAccessException) && _store.WasTaken;
                     // Without a word, all the user would see is that there are no fans.
                     if (!(ex is UnauthorizedAccessException) && _store.WorkedBefore)
                         Tell("The Dell WMI plugin can't reach the fans, although it worked before on this laptop. Please restart FanControl, and if that doesn't help, the laptop.\n\nThe reason given is: " + ex.Message);
@@ -170,6 +176,7 @@ namespace FanControl.DellWmiPlugin
             {
                 if (_hw == null)
                 {
+                    LookAfterLeftBehind();
                     ShowMessage();
                     return;
                 }
@@ -393,6 +400,41 @@ namespace FanControl.DellWmiPlugin
                 Log("No fan scan, because an earlier one was cut off. Delete " + _store.InterruptedFile + " to allow it.");
             else if (scan == null)
                 _scanner = new FanScanner(_hw, LetGoForScan, Mark, Log, _smooth);
+        }
+
+        /// <summary>
+        /// This start failed, and an earlier FanControl may have left the fans off. Curves need a restart, but the BIOS can
+        /// have its fans as soon as it answers.
+        /// </summary>
+        private void LookAfterLeftBehind()
+        {
+            if (!_leftBehind)
+                return;
+            try
+            {
+                double now = _clock();
+                bool done;
+                if (_heir == null)
+                {
+                    var machine = _world.Identify();
+                    if (!machine.Known)
+                        return;
+                    _heir = new Watchdog(_world.OpenBios, BiosSwitch.For(machine.Model));
+                    _heir.Hear(true);
+                    done = _heir.HangUp();
+                }
+                else
+                    done = _heir.Tick(now - _heirAt);
+                _heirAt = now;
+                if (!done)
+                    return;
+                _leftBehind = false;
+                if (!_heir.Gave)
+                    return;
+                _store.NoteTaken(false);
+                Log("An earlier FanControl had left the fans behind. They are back under BIOS control.");
+            }
+            catch (Exception ex) { LogRarely("heir", "The BIOS does not answer yet: " + ex.Message); }
         }
 
         private void Recover()

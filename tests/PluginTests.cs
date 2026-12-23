@@ -72,6 +72,27 @@ namespace FanControl.DellWmiPlugin.Tests
         private void RunIntoScan() => Run(200, () => _sim.Writes.Contains("fan0=2"));
 
         [Fact]
+        public void Fans_left_behind_are_given_back_even_if_the_next_start_fails()
+        {
+            Start();
+            RunUntilScanned();
+            _host.ControlSensors.First().Set(0);
+            Run(20); // and FanControl is killed here, with the fans off
+            Assert.False(_sim.BiosInControl);
+            _sim.BeforeCall = (eax, ebx) => throw new InvalidOperationException("WMI is not there yet");
+            Start();
+            Assert.Empty(_host.ControlSensors);
+            Run(60);
+            Assert.False(_sim.BiosInControl);
+            _sim.BeforeCall = null;
+            Run(10);
+            Assert.True(_sim.BiosInControl);
+            int calls = _sim.Calls;
+            Run(300);
+            Assert.Equal(calls, _sim.Calls); // done
+        }
+
+        [Fact]
         public void Report_says_how_long_the_bios_takes_to_answer()
         {
             _sim.CallSeconds = 0.018;
