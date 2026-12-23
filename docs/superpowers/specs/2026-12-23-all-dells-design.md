@@ -1,6 +1,7 @@
 # What can go wrong on a Dell: design
 
-**Status:** works in simulation, on .NET 10 and on .NET 4.8. The parts that need real hardware are listed at the end.
+**Status:** works in simulation, on .NET 10 and on .NET 4.8, and in a first trial on a Latitude 5540. What has not been seen on
+real hardware is listed at the end.
 
 ## Why
 
@@ -64,9 +65,13 @@ This found mistakes that nobody would have thought of, nearly all of them in the
 other laptops, set `OTHER_LAPTOPS` to any number. To see one second by second, set `REPLAY_LAPTOP` to the number from the
 error message (less `OTHER_LAPTOPS`).
 
-## Not tested on real hardware yet
+## On real hardware
 
-- the guard together with a real BIOS
-- giving the fans back before a real sleep
+On the Latitude 5540, FanControl was ended by force with the fan at full speed. The guard was done within a second, and
+the BIOS slowed the fan from 3,990 to 1,970 RPM. In a real sleep of 23 minutes (Modern Standby), the BIOS had its fan
+5.5 seconds after the sleep began, just as Windows stopped the programs. The curve had it back 6 seconds after waking up.
+
+Not seen yet:
+
 - the plugin inside FanControl's .NET 4.8 edition
 - any of the bad habits above, as neither known laptop has them
