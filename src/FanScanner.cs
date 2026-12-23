@@ -109,7 +109,7 @@ namespace FanControl.DellWmiPlugin
             foreach (var fan in _hw.Fans)
                 Result.Fans.Add(new FanScan { Number = fan.Index + 1 });
             State = ScanState.Running;
-            _log("Fan scan started. The fans will change speed for a minute or two.");
+            _log("Fan scan started. The fans will change speed for a few minutes.");
             _steps = Steps().GetEnumerator();
             Advance(0);
         }

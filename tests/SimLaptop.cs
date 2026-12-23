@@ -45,6 +45,9 @@ namespace FanControl.DellWmiPlugin.Tests
         public Action<uint, uint> BeforeCall;
         public Func<uint, uint, bool> Refuse = (eax, ebx) => false;
         public int? BiosStage;                  // stage reported under BIOS control; null: 1 if the fan turns
+        public double SpinUp = 1100;            // fastest change, in RPM per second
+        public double SpinDown = 800;
+        public double Approach = double.PositiveInfinity; // share of the remaining distance covered per second
 
         public Func<int, int> ReportedStage = s => s;
 
@@ -58,6 +61,15 @@ namespace FanControl.DellWmiPlugin.Tests
         public SimLaptop(int fans = 2)
         {
             _fans = Enumerable.Range(0, fans).Select(i => new Fan { Rpm = 3200 }).ToArray();
+        }
+
+        /// <summary>Makes the fans as sluggish as those of a real Latitude 5540; see its scan in reports.</summary>
+        public SimLaptop Sluggish()
+        {
+            SpinUp = 140;
+            SpinDown = 110;
+            Approach = 0.12;
+            return this;
         }
 
         public double Rpm(int fan) => _fans[fan].Rpm;
@@ -74,7 +86,8 @@ namespace FanControl.DellWmiPlugin.Tests
                 {
                     var f = _fans[i];
                     double target = DeadFans.Contains(i) ? 0 : BiosInControl || f.Bios || IgnoresStages ? BiosTarget(Time) : f.Manual;
-                    f.Rpm = f.Rpm < target ? Math.Min(target, f.Rpm + 1100 * dt) : Math.Max(target, f.Rpm - 800 * dt);
+                    double missing = target - f.Rpm;
+                    f.Rpm += Math.Sign(missing) * Math.Min(Math.Abs(missing) * Math.Min(1, Approach * dt), (missing > 0 ? SpinUp : SpinDown) * dt);
                 }
             }
         }

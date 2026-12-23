@@ -31,8 +31,9 @@ It is a state machine advanced by FanControl's own once-a-second update, so ther
 1. **Wait** at least 15 s after start, until the CPU has been at or below 70 °C for 10 s.
 2. **Listen** to the fans under BIOS control.
 3. **Hold the BIOS's own speed** if it lies between stages: switch BIOS control off without choosing a stage.
-4. **Run each stage** 1..N until the speed settles. N is the last stage whose listed RPM is higher than the one
-   before it. Without a list, only stages 1 and 2 are run, which v1.0 already used.
+4. **Run each stage** 1..N until the speed settles. Real fans creep up on their final speed for up to 40 seconds,
+   so averages a few seconds apart have to agree, not just neighbouring readings. N is the last stage whose
+   listed RPM is higher than the one before it. Without a list, only stages 1 and 2 are run, which v1.0 already used.
 5. **Hold a speed in the widest gap** between two real levels (at least 800 RPM and 1.3x apart): drive the fan
    towards the middle with a real stage, then switch BIOS control on and off again so no stage is commanded.
    If that fails, try once more with the BIOS in control for a second in between. A fan that lands on the BIOS's own
@@ -78,7 +79,7 @@ apply without a new scan.
 
 - **Trust the BIOS list at every start.** Silent, but cannot tell a placeholder from a real stage.
 - **Learn passively** from normal use. Silent, but never learns about stages it does not already use.
-- **Run the fans once and measure** (chosen). Audible for a minute or two, and the only one that answers the question.
+- **Run the fans once and measure** (chosen). Audible for a few minutes, and the only one that answers the question.
 
 ## Testing
 

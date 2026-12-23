@@ -106,6 +106,23 @@ namespace FanControl.DellWmiPlugin.Tests
         }
 
         [Fact]
+        public void Sluggish_fans_are_measured_at_the_speed_they_end_up_at()
+        {
+            var fan = new ScanRig(new SimLaptop(1) { Listed = new[] { 0, 2400, 4000, 4000 } }.Sluggish()).Finish().Fans[0];
+            Assert.InRange(fan.Stage(1).Measured.Value, 0.97f * 2400, 1.03f * 2400);
+            Assert.InRange(fan.Stage(2).Measured.Value, 0.97f * 4000, 1.03f * 4000);
+        }
+
+        [Theory]
+        [InlineData(OnTake.LastStage, "0 2500 4900 6600")]
+        [InlineData(OnTake.KeepSpeed, "0 2500 held 4900 6600")]
+        public void Sluggish_fans_get_the_same_levels_as_quick_ones(OnTake onTake, string levels)
+        {
+            var plan = LevelPlan.From(new ScanRig(new SimLaptop { OnTake = onTake }.Sluggish()).Finish().Fans[0]);
+            Assert.Equal(levels.Split(' ').Select(l => l == "held"), plan.Levels.Select(l => l.Held));
+        }
+
+        [Fact]
         public void One_dead_fan_does_not_hide_the_working_one()
         {
             var sim = new SimLaptop();

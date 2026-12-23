@@ -17,7 +17,7 @@ No kernel driver is installed. Everything goes through Dell's own WMI interface.
 
 | Model | BIOS fan levels | Status |
 |---|---|---|
-| Dell Latitude 5540 | Off / ~2,400 / ~4,000 RPM | Reading and control working with v1.0 |
+| Dell Latitude 5540 | Off / ~2,400 / ~4,000 RPM | Reading and control working. Scanned with v1.1: no speed in between can be held |
 | Dell Inspiron 13 5320 | Off / ~2,500 / ~4,900 RPM, and a listed 6,600 RPM not yet confirmed | Reading and control working with v1.0 ([issue 1](../../issues/1)) |
 
 Other Dell models that expose `LegacyDiags` may work. Reading RPM and temperatures is very likely to work on them. Fan **control** depends on whether the BIOS accepts the commands that hand over fan control. The fan scan finds that out for you. Please share its report, whether it worked or not.
@@ -60,7 +60,7 @@ If FanControl reports missing `Dell/...` sensors afterwards, those entries belon
 
 Dell laptop fans run at a few fixed stages, not at any speed you like. How many there are, and what they do, differs per model. The BIOS lists a speed for each stage, but that list can't always be trusted. So the plugin measures them.
 
-**The first time FanControl starts with the plugin, you will hear the fans change speed for one to two minutes.** The scan waits until the laptop is cool (CPU at 70 °C or below), then runs each stage the BIOS lists and measures it. It also checks whether your laptop can hold a speed *between* two stages. If it can, you get that as an extra level. When it is done, FanControl shows the result.
+**The first time FanControl starts with the plugin, you will hear the fans change speed for two to four minutes.** The scan waits until the laptop is cool (CPU at 70 °C or below), then runs each stage the BIOS lists and measures it. It also checks whether your laptop can hold a speed *between* two stages. If it can, you get that as an extra level. When it is done, FanControl shows the result.
 
 The scan runs once. It runs again after a BIOS update, or if you delete `DellWmi.scan.txt` and restart FanControl. Wait for it to finish before you use FanControl's own calibration.
 

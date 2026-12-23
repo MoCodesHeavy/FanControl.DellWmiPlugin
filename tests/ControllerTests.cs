@@ -194,10 +194,14 @@ namespace FanControl.DellWmiPlugin.Tests
             for (int moment = 0; moment < 30; moment++)
             {
                 var rig = new Rig(new SimLaptop { OnTake = OnTake.KeepSpeedAfterAMoment }).Ask(54).Run(moment);
-                rig.Ask(38, 0).Run(12); // well before a drift would be noticed
-                Assert.False(rig.Sim.BiosInControl, "at " + moment);
-                Assert.True(Math.Abs(rig.Sim.Rpm(0) - 2500) < 1, "at " + moment + ": " + rig.Sim.Rpm(0));
+                // Well before a drift would be noticed. Not at a fixed second, because holding the other fan
+                // gives the BIOS control for a moment.
+                bool reached = false;
+                rig.Ask(38, 0).Run(12, () => reached |= !rig.Sim.BiosInControl && Math.Abs(rig.Sim.Rpm(0) - 2500) < 1);
+                Assert.True(reached, "at " + moment + ": " + rig.Sim.Rpm(0));
                 rig.Run(40);
+                Assert.False(rig.Sim.BiosInControl, "at " + moment);
+                Assert.True(Math.Abs(rig.Sim.Rpm(0) - 2500) < 1, "at " + moment + ", later: " + rig.Sim.Rpm(0));
                 Assert.InRange(rig.Sim.Rpm(1), 2900, 4500);
                 Assert.Empty(rig.Log);
             }

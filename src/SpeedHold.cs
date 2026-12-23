@@ -10,7 +10,7 @@ namespace FanControl.DellWmiPlugin
         private const int Window = 4;
         private const double MinSeconds = 6;      // fans react late
         private const double UnmovedSeconds = 12; // no change yet may just mean a slow start
-        private const double MaxSeconds = 20;
+        private const double MaxSeconds = 45;     // a real Latitude 5540 needs about 40 to drop from its top stage to its lowest
 
         private readonly List<FanChannel> _fans;
         private readonly Dictionary<FanChannel, List<float>> _samples;
@@ -41,11 +41,13 @@ namespace FanControl.DellWmiPlugin
 
         private static bool IsSteady(List<float> s, double elapsed)
         {
-            if (s.Count < Window)
+            if (s.Count < 2 * Window)
                 return false;
             var last = s.Skip(s.Count - Window).ToList();
             bool moved = !FanScan.Close(s[0], last[Window - 1]);
-            return last.Max() - last.Min() <= Math.Max(80, 0.03f * last.Max()) && (moved || elapsed >= UnmovedSeconds);
+            // Real fans creep up on their final speed, by less per second than their readings jitter. Only averages show that.
+            bool creeping = Math.Abs(last.Average() - s.Skip(s.Count - 2 * Window).Take(Window).Average()) > Math.Max(25, 0.01f * last.Max());
+            return !creeping && last.Max() - last.Min() <= Math.Max(80, 0.03f * last.Max()) && (moved || elapsed >= UnmovedSeconds);
         }
     }
 
