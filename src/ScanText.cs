@@ -30,6 +30,8 @@ namespace FanControl.DellWmiPlugin
             line("plugin: " + OneLine(scan.Plugin));
             line("date: " + OneLine(scan.Date));
             line("bios switch: " + scan.Switch + (scan.SwitchAccepted ? " accepted" : " rejected"));
+            if (scan.CallMilliseconds.HasValue)
+                line("bios calls: " + scan.CallMilliseconds.Value.ToString(Inv) + " ms");
             if (scan.SmoothTested)
                 line("smooth speeds: tested");
             if (scan.Repeats)
@@ -137,6 +139,8 @@ namespace FanControl.DellWmiPlugin
                     scan.Switch = m.Groups[1].Value;
                     scan.SwitchAccepted = m.Groups[2].Value == "accepted";
                 }
+                else if ((m = Regex.Match(line, @"^bios calls: (\d{1,5}) ms$")).Success)
+                    scan.CallMilliseconds = Int(m.Groups[1]);
                 else if (line == "smooth speeds: tested")
                     scan.SmoothTested = true;
                 else if (line == RepeatsLine)

@@ -12,6 +12,7 @@ The built-in Dell plugin talks to the BIOS through the old I/O-port SMM interfac
 - **Smooth speeds** (new, off by default): fan speeds *between* the BIOS's fixed stages, on laptops where the scan shows that it works
 - **An autopilot** (new): it learns how your laptop warms up and cools down, and picks the slowest fan speed that keeps it cool
 - **A cooling check** (new): it tells you when the laptop cools clearly worse than it used to, for example because of dust
+- **A guard** (new): a small program that gives the fans back to the BIOS if FanControl crashes or freezes
 - **BIOS temperature sensors** (CPU and board sensors), plus processor power and a heat forecast where Windows reports the power
 
 No kernel driver is installed. Everything goes through Dell's own WMI interface.
@@ -28,7 +29,7 @@ Other Dell models that expose `LegacyDiags` may work. Reading RPM and temperatur
 ## Requirements
 
 - Windows 10/11
-- FanControl V281 or newer (.NET 10 build)
+- FanControl V281 or newer. The plugin is made for both editions, .NET 10 and .NET 4.8. In FanControl itself it has only been tried with the .NET 10 edition so far
 - FanControl running **as administrator**
 
 ## Check whether your laptop is supported
@@ -41,13 +42,13 @@ Get-CimClass -Namespace root\dcim\sysman\diagnostics -ClassName LegacyDiags | Se
 
 ## Install
 
-1. Download `FanControl.DellWmiPlugin.dll` from the [Releases](../../releases) page.
-2. Close FanControl: right-click its icon next to the clock and choose Exit. Don't end it in Task Manager, or the fans stay at their last speed.
-3. Create the folder `C:\Program Files (x86)\FanControl\Plugins\DellWmi` and copy the DLL into it.
-4. Optional: move the built-in `Plugins\DellPlugin` folder out of `Plugins`. On unsupported machines it only produces errors.
+1. Download `FanControl.DellWmiPlugin.zip` from the [Releases](../../releases) page.
+2. Close FanControl: right-click its icon next to the clock and choose Exit. Don't end it in Task Manager.
+3. Create the folder `C:\Program Files (x86)\FanControl\Plugins\DellWmi` and copy both files from the zip into it: `FanControl.DellWmiPlugin.dll` is the plugin, `DellWmi.Guard.exe` is [the guard](#the-guard). The plugin also works without the guard.
+4. Move the built-in `Plugins\DellPlugin` folder out of `Plugins`. On laptops it doesn't support it only produces errors, and on the others two plugins would fight over the same fans.
 5. Start FanControl as administrator.
 
-Or, after downloading the DLL to your Downloads folder and closing FanControl, from an admin PowerShell:
+Or, after downloading the zip to your Downloads folder and closing FanControl, from an admin PowerShell:
 
 ```powershell
 $fc = 'C:\Program Files (x86)\FanControl'
@@ -56,8 +57,8 @@ if (Get-Process FanControl -ErrorAction SilentlyContinue) {
 } else {
     Stop-Service FanControl.Service -ErrorAction SilentlyContinue
     New-Item -ItemType Directory "$fc\Plugins\DellWmi" -Force | Out-Null
-    Copy-Item "$env:USERPROFILE\Downloads\FanControl.DellWmiPlugin.dll" "$fc\Plugins\DellWmi\" -Force
-    Unblock-File "$fc\Plugins\DellWmi\FanControl.DellWmiPlugin.dll"
+    Unblock-File "$env:USERPROFILE\Downloads\FanControl.DellWmiPlugin.zip"
+    Expand-Archive "$env:USERPROFILE\Downloads\FanControl.DellWmiPlugin.zip" "$fc\Plugins\DellWmi" -Force
     Start-Service FanControl.Service -ErrorAction SilentlyContinue
     Start-Process "$fc\FanControl.exe"
 }
@@ -141,7 +142,7 @@ The autopilot looks ahead. It reads how much power the processor draws, which Wi
 
 The sensor's value is **not a temperature** but the fan percentage the autopilot wants, although FanControl shows it as °C: 60 °C means 60%, and 1 °C means that the fan may stop. The real temperature is taken from the BIOS's own processor sensor.
 
-The autopilot looks at the processor only. If something else in your laptop needs air too, such as memory or a drive, add a **Mix** curve with the function **Max**, put the autopilot's curve and a curve of your own in it, and use that for the fan.
+The autopilot also watches the other parts that your laptop's BIOS has sensors for, such as the graphics chip or the memory. If one of them gets unusually hot, it asks for more air than the processor needs. The BIOS doesn't measure everything, though, and drives are often missing. If you want one of those looked after too, add a **Mix** curve with the function **Max**, put the autopilot's curve and a curve of your own in it, and use that for the fan.
 
 If the laptop does more work than its fan can cool, it gets hotter than the target with any setting, Ultra included. The fan then runs at full speed.
 
@@ -158,17 +159,27 @@ The plugin also notes, day by day, how many degrees each watt adds at the same f
 
 ## Safety
 
-- **Emergency override:** if the BIOS CPU sensor reaches **95 °C**, all fans go to their fastest measured speed regardless of your curve, until the CPU is back to 90 °C.
+- **Emergency override:** if the processor or any other part the BIOS measures reaches **95 °C**, all fans go to their fastest measured speed regardless of your curve, until it is back to 90 °C. A sensor that is evidently broken is ignored.
+- **If full speed isn't enough:** some BIOSes can run the fans faster than the fastest stage they offer. If a part stays at 95 °C with the fans flat out, the BIOS gets them until it is cooler, unless it turns out to run them slower.
+- **Stuck temperature sensor:** if the processor's sensor doesn't move however hard the processor works, the autopilots ask for full speed and FanControl shows a message.
 - **Autopilot:** if the temperature gets 10 °C over its target or reaches 90 °C, it asks for full speed whatever its forecast says. It does the same if the temperature can't be read. If its forecasts turn out wrong, it goes by temperature alone.
 - **During the scan:** if any sensor reaches 85 °C, the CPU temperature can't be read or the laptop goes to sleep, the scan stops and the BIOS takes over. The plugin tries again later.
 - **If a scan is cut off:** the plugin notes each step before taking it. If FanControl or the laptop crashes during the scan, the next start gives the fans back to the BIOS, tells you which step it was, and does not scan again by itself.
 - **Hand-back on exit:** when FanControl closes, or all controls are set back to automatic, the plugin re-enables the BIOS's own fan control.
 - **One control, all fans:** Dell's BIOS hands over all fans or none. If you control only one, the others follow it. They never switch off, though: a fan only stops if its own control asks for that.
 - **If the BIOS doesn't take its fans back:** the plugin keeps trying. After 10 seconds without success it runs the fans at full speed and tells you, so they are never left slow with nobody watching.
-- **Sleep/resume:** if the BIOS takes control back after resume, the plugin notices within about 20 seconds, or a minute if a fan has just been told to stop, and re-applies your setting. It can't notice while the BIOS happens to run the same stage you asked for.
-- **Crashes:** if FanControl is killed or crashes while it controls the fans, they stay at their last speed, which can be *off*. The next time FanControl starts, the plugin notices and first gives them back to the BIOS. Until then, start FanControl again, reboot or run the restore command below.
+- **Sleep:** the BIOS gets the fans before the laptop goes to sleep, and your curve gets them back a few seconds after it wakes up.
+- **If the BIOS takes its fans back:** the plugin notices by the stage or the speed, usually within 20 seconds to a minute, and re-applies your setting. If that keeps happening, it repeats the setting every few seconds. If even that doesn't help, it leaves the fans to the BIOS, tells you, and tries again later. It can't notice while the BIOS happens to run nearly the same speed you asked for.
+- **If a fan stops turning for good:** the plugin gives it several pushes and then tells you which one it is. The other fans go on as before.
+- **Crashes and freezes:** see [the guard](#the-guard). Without it, the fans stay at their last speed, which can be *off*, until FanControl starts again.
 
-Restore BIOS automatic fan control manually (admin PowerShell):
+### The guard
+
+While FanControl controls the fans, the BIOS doesn't. If FanControl then crashes, freezes or is ended in Task Manager, nobody looks after them. That is what `DellWmi.Guard.exe` is for. The plugin starts it and tells it once a second that all is well. If FanControl disappears, the guard gives the fans back to the BIOS within a few seconds. If FanControl freezes, it does so after a minute. It ends together with FanControl.
+
+You can also start it by hand, with a double-click. It then gives the fans back to the BIOS at once and says whether that worked.
+
+Without the guard, you can restore automatic fan control in an admin PowerShell:
 
 ```powershell
 $i = Get-CimInstance -Namespace root\dcim\sysman\diagnostics -ClassName LegacyDiags | Select -First 1
@@ -180,25 +191,35 @@ A few models need `0x35a3` instead of `0x31a3` in that command: Dell G5 5505, La
 
 > **Use at your own risk.** The SMM commands were reverse-engineered by the Linux community, not documented by Dell. Test on your own machine and watch temperatures at first.
 
+## Known side effects
+
+These come with fan control on some Dells, whichever program does it. The plugin can't prevent them.
+
+- **Brightness keys:** on some XPS, Precision and Inspiron models the keys for screen brightness don't work while a curve controls the fans. They work again once the BIOS has its fans back. The brightness slider in Windows works all the time.
+- **Short hangs:** some BIOSes stop the whole laptop for up to half a second whenever they are asked about the fans. The plugin measures that. On such a laptop it asks only every few seconds and doesn't scan the fans, so it also reacts more slowly. If that BIOS keeps taking its fans back as well, the plugin leaves them to it.
+- **Other fan programs:** use only one at a time. Dell Power Manager, Alienware Command Center, DellFanManagement or a second Dell plugin can take the fans away from this one, and the other way round.
+
 ## Build from source
 
-Requires the .NET 10 SDK.
+Requires the .NET 10 SDK, and Windows for the guard.
 
 ```
 dotnet build src -c Release
+dotnet build guard -c Release
 ```
 
-The output is `src/bin/Release/net10.0/FanControl.DellWmiPlugin.dll`. The `lib` folder holds the two reference assemblies needed to compile: `FanControl.Plugins.dll` from FanControl and `System.Management.dll` from .NET. Both already ship with FanControl, so they are not copied to the output.
+The outputs are `src/bin/Release/netstandard2.0/FanControl.DellWmiPlugin.dll` and `guard/bin/Release/net48/DellWmi.Guard.exe`. One DLL serves both editions of FanControl. The `lib` folder holds `FanControl.Plugins.dll`, which is only needed to compile.
 
 ```
 dotnet test tests
 ```
 
-The tests run the plugin against a simulated laptop, so they need neither Windows nor a Dell. Reports from real laptops go into [`tests/reports`](tests/reports) and are checked on every build. Heat recordings are in [`tests/recordings`](tests/recordings). They also run it on hundreds of made-up Dells with different fans, BIOSes and heatsinks. The design notes explain [how the scan decides](docs/superpowers/specs/2026-12-22-fan-scan-design.md), [how smooth speeds work](docs/superpowers/specs/2026-12-23-smooth-speeds-design.md) and [how the autopilot learns](docs/superpowers/specs/2026-12-23-autopilot-design.md).
+The tests run the plugin against a simulated laptop, so they don't need a Dell. They run twice, on .NET 10 and on .NET 4.8, and the second needs Windows. Reports from real laptops go into [`tests/reports`](tests/reports) and are checked on every build. Heat recordings are in [`tests/recordings`](tests/recordings). They also run it on thousands of made-up Dells with different fans, BIOSes and heatsinks, many of which misbehave: they take their fans back, report nonsense, crash, freeze or fall asleep at the worst moment. The design notes explain [how the scan decides](docs/superpowers/specs/2026-12-22-fan-scan-design.md), [how smooth speeds work](docs/superpowers/specs/2026-12-23-smooth-speeds-design.md), [how the autopilot learns](docs/superpowers/specs/2026-12-23-autopilot-design.md) and [what can go wrong on a Dell](docs/superpowers/specs/2026-12-23-all-dells-design.md).
 
 ## Credits
 
 - [FanControl](https://github.com/Rem0o/FanControl.Releases) by Rémi Mercier, and the original [FanControl.DellPlugin](https://github.com/Rem0o/FanControl.DellPlugin)
+- [DellFanManagement](https://github.com/AaronKelley/DellFanManagement) by Aaron Kelley and its users, whose reports show how differently Dells behave
 - The Linux [dell-smm-hwmon](https://docs.kernel.org/hwmon/dell-smm-hwmon.html) driver documentation, for the SMM command set, the WMI SMM interface and the models that need the `0x34A3` / `0x35A3` command pair
 
 ## License

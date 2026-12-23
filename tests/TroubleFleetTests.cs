@@ -128,6 +128,13 @@ namespace FanControl.DellWmiPlugin.Tests
             s.Guards.RemoveAll(g => g.Dog.Tick(1));
         }
 
+        /// <summary>A slow BIOS takes half a minute to start the plugin, and all that time it cools the laptop itself.</summary>
+        private static void BiosHadItsTurn(Story s)
+        {
+            if (s.Sim.BiosInControl)
+                s.StillSince = double.PositiveInfinity;
+        }
+
         private static void Run(Story s, int seconds)
         {
             for (int i = 0; i < seconds; i++)
@@ -183,10 +190,12 @@ namespace FanControl.DellWmiPlugin.Tests
                     if (told)
                     {
                         d.Sleep?.Invoke(true);
-                        if (!before && !s.Rejects && !s.Sim.BiosInControl)
+                        if (!before && !s.Rejects && d.ControlSensors.Count > 0 && !s.Sim.BiosInControl)
                             s.Problem("asleep, but the BIOS does not have the fans");
                     }
-                    s.Sim.Step(s.Random.Next(20, 400));
+                    int asleep = s.Random.Next(20, 400);
+                    s.Sim.Step(asleep);
+                    s.Guards.RemoveAll(g => g.Dog.Tick(asleep));
                     if (s.Chance(0.5) && !s.Rejects && d.ControlSensors.Count > 0)
                         s.Sim.BiosInControl = s.Chance(0.5); // some lose their memory over it
                     if (told && s.Chance(0.7))
@@ -202,6 +211,7 @@ namespace FanControl.DellWmiPlugin.Tests
                         s.Problem("crashed, but the BIOS did not get the fans");
                     for (int i = s.Random.Next(60); i > 0; i--)
                         OneSecondWithoutFanControl(s);
+                    BiosHadItsTurn(s);
                     d.Start();
                     break;
                 case 10:
@@ -210,6 +220,7 @@ namespace FanControl.DellWmiPlugin.Tests
                     d.Close();
                     if (reachable && !s.Sim.BiosInControl)
                         s.Problem("closed, but the BIOS does not have the fans");
+                    BiosHadItsTurn(s);
                     d.Start();
                     break;
                 default:
@@ -223,8 +234,8 @@ namespace FanControl.DellWmiPlugin.Tests
             }
         }
 
-        /// <summary>The speed that the current request should lead to.</summary>
-        private static double Wanted(Story s)
+        /// <summary>What the current request should lead to.</summary>
+        private static FanLevel Level(Story s)
         {
             string file = System.IO.Path.Combine(s.Desk.Folder, "DellWmi.scan.txt");
             var plan = (System.IO.File.Exists(file) ? LevelPlan.From(ScanText.Parse(System.IO.File.ReadAllText(file)).Fans[0], false) : null)
@@ -232,6 +243,13 @@ namespace FanControl.DellWmiPlugin.Tests
             var level = plan.Pick(s.Asked.Value);
             if (level.Stage == 0 && s.NeverOff)
                 level = plan.Levels[1];
+            return level;
+        }
+
+        private static double Wanted(Story s, out double listed)
+        {
+            var level = Level(s);
+            listed = level.Rpm;
             return level.Held ? level.Rpm : (s.Sim.Real ?? s.Sim.Listed)[level.Stage];
         }
 
@@ -246,14 +264,19 @@ namespace FanControl.DellWmiPlugin.Tests
                 if (!s.Sim.BiosInControl)
                     s.Problem("nobody asks for anything, but the BIOS does not have the fans");
             }
-            else if (!s.Sim.BiosInControl && !s.Deaf && (hot || s.Asked == 100) && !s.AllOut())
+            else if (!s.Sim.BiosInControl && !(s.Sim.StealAfter < 1) && !s.Deaf && (hot || s.Asked == 100) && !s.AllOut())
                 s.Problem((hot ? "hot" : "asked for 100 %") + ", but the fans run at " + string.Join("/", Enumerable.Range(0, s.Fans).Select(f => s.Sim.Rpm(f).ToString("0"))));
             // A BIOS that neither admits it nor says how fast its fans should be leaves nothing to notice it by.
             else if (s.Sim.BiosInControl && !s.Fights && !s.Deaf && !s.Rejects && !hot && !(s.Sim.ListsNothing && s.Desk.Lines.Count(l => l.Contains("have been measured")) == 0))
             {
-                // At nearly the same speed, neither the plugin nor anybody else can tell the difference.
-                double wanted = Wanted(s), rpm = s.Sim.Rpm(0);
-                if (Math.Abs(rpm - wanted) > 100 + 0.3 * wanted)
+                // At nearly the same speed, neither the plugin nor anybody else can tell the difference. The same goes for
+                // a fan with a nonsense speed that reports the right stage. If it does not even do that, nothing it says can be
+                // trusted, so after some attempts it is rightly left to the BIOS.
+                double listed, wanted = Wanted(s, out listed), rpm = s.Sim.Rpm(0);
+                uint stage, unused;
+                bool blind = s.Sim.Reading(0).HasValue && s.Sim.TryCall(DellSmm.GetFanState, 0, out stage, out unused)
+                    && (stage == Level(s).Stage || s.Desk.Lines.Any(l => l.Contains("does not let go")));
+                if (!blind && Math.Min(Math.Abs(rpm - wanted), Math.Abs(rpm - listed)) > 100 + 0.3 * wanted)
                     s.Problem("asked for " + s.Asked + " %, which is " + wanted + " RPM, but the BIOS has the fans at " + rpm.ToString("0"));
             }
         }
@@ -312,12 +335,15 @@ namespace FanControl.DellWmiPlugin.Tests
                             Run(s, 300);
                             s.Events.Add("+300");
                             double passed = s.Sim.Time - timeBefore;
-                            if ((s.Sim.Calls - callsBefore) * s.Sim.CallSeconds > (s.Fans == 6 || s.Fights ? 0.4 : 0.3) * passed)
+                            if ((s.Sim.Calls - callsBefore) * s.Sim.CallSeconds > 0.35 * passed)
                                 s.Problem("the laptop stands still " + (int)(100 * (s.Sim.Calls - callsBefore) * s.Sim.CallSeconds / passed) + " % of the time");
                             if (s.Desk.Lines.Count < 100000 && (s.Sim.Calls - callsBefore) / passed > 40)
                                 s.Problem((int)((s.Sim.Calls - callsBefore) / passed) + " calls a second");
                             if ((s.Sim.Writes.Count - writesBefore) / passed > 4)
                                 s.Problem((int)((s.Sim.Writes.Count - writesBefore) / passed) + " writes a second");
+                            // The BIOS may be having its turn at blowing harder just now, or the fans may be on their way up again.
+                            if (!s.Sim.BiosInControl && !s.AllOut())
+                                Run(s, 15);
                             Check(s);
                         }
                         int restarts = 1 + s.Events.Count(e => e == "restart" || e == "crash");

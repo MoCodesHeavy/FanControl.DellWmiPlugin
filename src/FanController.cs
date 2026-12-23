@@ -119,6 +119,9 @@ namespace FanControl.DellWmiPlugin
         /// <summary>A fan that used to run and can't be made to turn any more; null if all is well.</summary>
         public FanChannel Broken { get; private set; }
 
+        /// <summary>Set if the whole laptop stands still for a moment at every call to the BIOS.</summary>
+        public bool Slow { get; set; }
+
         /// <summary>True while the BIOS has the fans because full speed was not enough.</summary>
         public bool Rescuing => _rescuedSince.HasValue;
 
@@ -225,7 +228,7 @@ namespace FanControl.DellWmiPlugin
 
             if (!_inControl)
             {
-                bool follows = _hw.RealFans.All(f => For(f).Applied != null && (f.State == For(f).Applied.Stage || f.State == For(f).Applied.ReadsAs));
+                bool follows = !Slow && _hw.RealFans.All(f => For(f).Applied != null && (f.State == For(f).Applied.Stage || f.State == For(f).Applied.ReadsAs));
                 foreach (var c in _channels)
                     c.Applied = null; // so that a call failing below is made up for at the next update
                 // If refused, the stages are sent all the same, as some BIOSes may listen to them, and all is repeated
@@ -350,7 +353,11 @@ namespace FanControl.DellWmiPlugin
             if (_hold != null || !RepeatEvery.HasValue || _now - _repeatedAt < RepeatEvery.Value - 0.5)
                 return;
             _repeatedAt = _now;
-            _hw.Repeat();
+            if (!Slow)
+                _hw.Repeat();
+            // That would be a few seconds of standstill every time. A fan that isn't there does not count, though.
+            else if (_channels.All(c => c.Fan.Stands) || _channels.Any(c => c.Struggle.RepeatEvery.HasValue && !c.Fan.Stands))
+                LeaveAlone();
         }
 
         /// <summary>The BIOS switch covers every fan, so one without a control would be stuck at whatever it was doing.</summary>

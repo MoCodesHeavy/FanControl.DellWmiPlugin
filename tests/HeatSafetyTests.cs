@@ -207,6 +207,59 @@ namespace FanControl.DellWmiPlugin.Tests
             }
         }
 
+        // Repeating everything all the time costs seconds of standstill there. No fan speed is worth that.
+        [Theory]
+        [InlineData(1)]
+        [InlineData(3)]
+        public void Slow_bios_that_takes_its_fans_back_all_the_time_may_keep_them(int fans)
+        {
+            var sim = new SimLaptop(fans) { CallSeconds = 0.5, StealAfter = 11 };
+            using (var d = new Desk(sim).NoScan())
+            {
+                d.Start();
+                d.Run(900, Idle, () => 100);
+                Assert.Contains("does not let go", d.Said());
+                double from = sim.Time;
+                int calls = sim.Calls;
+                d.Run(600, Idle, () => 100);
+                Assert.True(sim.BiosInControl);
+                Assert.InRange((sim.Calls - calls) * sim.CallSeconds / (sim.Time - from), 0, 0.3);
+            }
+        }
+
+        [Fact]
+        public void Slow_bios_that_keeps_the_switch_is_not_told_all_the_time_either()
+        {
+            var sim = new SimLaptop(6) { Numbers = new[] { 0, 2, 3, 4, 6, 7 }, CallSeconds = 0.5, RejectsSwitch = true, StageFromSpeed = true };
+            using (var d = new Desk(sim).NoScan())
+            {
+                d.Start();
+                d.Run(300, Idle, () => 38);
+                double from = sim.Time;
+                int calls = sim.Calls;
+                d.Run(600, Idle, () => 38);
+                Assert.InRange((sim.Calls - calls) * sim.CallSeconds / (sim.Time - from), 0, 0.3);
+            }
+        }
+
+        [Fact]
+        public void Fan_that_is_not_there_is_no_reason_to_leave_the_others_to_a_slow_bios()
+        {
+            var sim = new SimLaptop(2) { CallSeconds = 0.5 };
+            sim.DeadFans.Add(1);
+            sim.StartAt(1, 0);
+            using (var d = new Desk(sim).NoScan())
+            {
+                d.Start();
+                for (int i = 0; i < 15; i++)
+                {
+                    d.Run(60, Idle, () => 100);
+                    Assert.False(sim.BiosInControl);
+                }
+                Assert.Equal(4900, sim.Rpm(0), 1.0); // without a scan, the faster stage it lists is not trusted
+            }
+        }
+
         [Fact]
         public void Slow_bios_is_asked_again_at_once_if_something_seems_too_hot()
         {

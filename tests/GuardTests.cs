@@ -114,6 +114,70 @@ namespace FanControl.DellWmiPlugin.Tests
                 }
         }
 
+        [Theory]
+        [InlineData("crash")]
+        [InlineData("freeze")]
+        [InlineData("close")]
+        [InlineData("sleep")]
+        public void Nothing_that_happens_in_the_moment_of_waking_up_leaves_the_fans_alone(string what)
+        {
+            using (var d = Guarded(out var guard))
+            {
+                d.Run(30, Idle);
+                Assert.True(d.Sim.BiosInControl);
+                d.Sim.Step(3600);
+                guard.Dog.Tick(3600);
+                uint a, b;
+                d.Sim.TryCall(d.Sim.Switch.Off, 0, out a, out b); // the BIOS has forgotten over it that the fans are its own
+                if (what == "crash")
+                    guard.Dog.HangUp();
+                else if (what == "freeze")
+                    Seconds(d, guard, 70);
+                else if (what == "close")
+                    d.Close();
+                else
+                    d.Sleep(true);
+                Assert.True(d.Sim.BiosInControl);
+            }
+        }
+
+        [Theory]
+        [InlineData(6, true)]
+        [InlineData(8, true)]
+        [InlineData(9, true)]
+        [InlineData(6, false)]
+        [InlineData(8, false)]
+        [InlineData(9, false)]
+        public void Last_chance_before_sleep_or_the_end_does_not_wait_for_the_next_attempt_to_connect(int seconds, bool sleep)
+        {
+            using (var d = Guarded(out var guard))
+            {
+                d.Run(30, Idle, () => 0);
+                d.Sim.BeforeCall = (eax, ebx) => throw new InvalidOperationException("WMI went away");
+                d.Run(seconds, Idle, () => 0);
+                d.Sim.BeforeCall = null; // back again, but the plugin has not noticed yet
+                if (sleep)
+                    d.Sleep(true);
+                else
+                    d.Close();
+                Assert.True(d.Sim.BiosInControl);
+            }
+        }
+
+        [Fact]
+        public void Second_sleep_before_the_first_update_gives_the_fans_back_as_well()
+        {
+            using (var d = Guarded(out var guard))
+            {
+                d.Sleep(true);
+                d.Sim.Step(3600);
+                uint a, b;
+                d.Sim.TryCall(d.Sim.Switch.Off, 0, out a, out b);
+                d.Sleep(true);
+                Assert.True(d.Sim.BiosInControl);
+            }
+        }
+
         [Fact]
         public void Sleep_is_not_mistaken_for_a_freeze()
         {

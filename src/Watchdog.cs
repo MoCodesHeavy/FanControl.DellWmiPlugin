@@ -19,6 +19,7 @@ namespace FanControl.DellWmiPlugin
         private readonly Func<ISmm> _open;
         private readonly BiosSwitch _switch;
         private bool _taken, _alone;
+        private bool _slept; // since it last heard something, so the BIOS may have forgotten that the fans are its own
         private double _quiet, _retryIn, _tried;
         private int _refusals;
 
@@ -34,6 +35,7 @@ namespace FanControl.DellWmiPlugin
         public void Hear(bool taken)
         {
             _taken = taken;
+            _slept = false;
             _quiet = _retryIn = _tried = 0;
             _refusals = 0;
         }
@@ -51,7 +53,15 @@ namespace FanControl.DellWmiPlugin
         public bool Tick(double seconds)
         {
             if (seconds > LongestTick)
+            {
                 seconds = _quiet = 0; // FanControl was asleep as well
+                _slept = !_alone;
+            }
+            if (_slept && (_alone || _quiet + seconds >= SilenceSeconds))
+            {
+                _slept = false;
+                _taken = true;
+            }
             _quiet += seconds;
             _retryIn -= seconds;
             if (_taken && (_alone || _quiet >= SilenceSeconds) && _retryIn <= 0)

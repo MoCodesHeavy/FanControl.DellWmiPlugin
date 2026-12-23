@@ -9,7 +9,7 @@
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <NoWarn>CA1416</NoWarn>
-    <Version>1.3.0</Version>
+    <Version>1.4.0</Version>
     <Description>FanControl plugin for Dell laptops whose SMM BIOS is only reachable over ACPI-WMI.</Description>
   </PropertyGroup>
 

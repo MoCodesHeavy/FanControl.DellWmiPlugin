@@ -146,6 +146,8 @@ namespace FanControl.DellWmiPlugin
         public string Date = "";
         public string Switch = "";
         public bool SwitchAccepted;
+        /// <summary>How long the BIOS takes to answer; null in scans by older versions.</summary>
+        public int? CallMilliseconds;
         /// <summary>True if smooth speeds were wanted, so that every wide gap between stages was tried.</summary>
         public bool SmoothTested;
         /// <summary>True if the fans only followed while everything was repeated every few seconds.</summary>

@@ -203,6 +203,7 @@ namespace FanControl.DellWmiPlugin
                     {
                         if (_scanner != null && !TooSlowToScan(started))
                             Scan();
+                        _control.Slow = _smm.Slow;
                         if (!Scanning)
                             _control.Tick(_clock());
                     }
@@ -266,6 +267,8 @@ namespace FanControl.DellWmiPlugin
                     _rhythm.Afresh();
                     return;
                 }
+                NoticeBreak();
+                _smm.Hurry();
                 _rhythm.FallAsleep();
                 LeaveToBios();
                 _guard?.Beat(!_hw.WithBios);
@@ -275,6 +278,16 @@ namespace FanControl.DellWmiPlugin
         }
 
         private static readonly TimeSpan SleepPatience = TimeSpan.FromSeconds(1.5);
+
+        /// <summary>For what can happen before the first update after waking up.</summary>
+        private void NoticeBreak()
+        {
+            _rhythm.Beat(_clock());
+            if (_breaks < 0 && _rhythm.Breaks == 0)
+                return; // nothing has happened yet
+            if (_rhythm.Breaks != _breaks && _hw.WithBios && _machine.Known && _hw.Fans.Count > 0)
+                _hw.BeUnsure();
+        }
 
         /// <summary>For the time around sleep. The requests are remembered, so the curves go on by themselves afterwards.</summary>
         private void LeaveToBios()
@@ -414,6 +427,7 @@ namespace FanControl.DellWmiPlugin
         {
             scan.Model = _machine.Model;
             scan.Bios = _machine.Bios;
+            scan.CallMilliseconds = (int)Math.Round(_smm.CallSeconds * 1000);
             scan.Plugin = typeof(DellWmiPlugin).Assembly.GetName().Version.ToString(3);
             scan.Date = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             UsePlansFrom(scan);
@@ -584,8 +598,8 @@ namespace FanControl.DellWmiPlugin
         private void LetGo()
         {
             StopScan("FanControl is closing.");
-            if (_breaks >= 0 && _rhythm.Breaks != _breaks && _hw.WithBios && _machine.Known)
-                _hw.BeUnsure(); // it has just woken up
+            NoticeBreak();
+            _smm?.Hurry();
             if (_control != null && !_control.Release())
             {
                 Log("The BIOS does not take its fans back. They stay at full speed until the laptop is restarted.");

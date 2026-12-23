@@ -72,6 +72,17 @@ namespace FanControl.DellWmiPlugin.Tests
         private void RunIntoScan() => Run(200, () => _sim.Writes.Contains("fan0=2"));
 
         [Fact]
+        public void Report_says_how_long_the_bios_takes_to_answer()
+        {
+            _sim.CallSeconds = 0.018;
+            Start();
+            RunUntilScanned();
+            string text = File.ReadAllText(Path.Combine(_folder, "DellWmi.scan.txt"));
+            Assert.Contains("\nbios calls: 18 ms\n", text);
+            Assert.Equal(text, ScanText.Write(ScanText.Parse(text)));
+        }
+
+        [Fact]
         public void First_start_scans_reports_and_drives_by_the_result()
         {
             Start();

@@ -56,6 +56,9 @@ namespace FanControl.DellWmiPlugin
             }
         }
 
+        /// <summary>For the last call before sleep or the end: it can't wait for the next attempt to connect.</summary>
+        public void Hurry() => _notBefore = double.NegativeInfinity;
+
         private void Connect()
         {
             if (_smm != null)
