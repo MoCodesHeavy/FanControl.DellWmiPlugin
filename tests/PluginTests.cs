@@ -110,7 +110,7 @@ namespace FanControl.DellWmiPlugin.Tests
             RunUntilScanned();
             Assert.Equal(new[] { "DellWmi.report.html", "DellWmi.scan.txt" }, Files());
             Run(2); // carries on although the dialog is never closed
-            Assert.True(_host.Shown.Wait(5000));
+            Assert.True(_host.Shown.Wait(Patience.Limit));
             Assert.Contains("Fan 1: off below 19%, 2500 RPM to 56%, 4900 RPM to 87%, 6600 RPM above", _host.Dialogs.Single());
 
             _host.ControlSensors[0].Set(100);
@@ -190,7 +190,7 @@ namespace FanControl.DellWmiPlugin.Tests
             Run(300);
             Assert.Equal(new[] { "give" }, crashed.Writes);
             Assert.Equal(new[] { "DellWmi.scan.interrupted" }, Files());
-            Assert.True(_host.Shown.Wait(5000));
+            Assert.True(_host.Shown.Wait(Patience.Limit));
             Assert.Contains("\"Stage 2\"", _host.Dialogs.Single());
 
             _plugin.Close();
@@ -340,7 +340,7 @@ namespace FanControl.DellWmiPlugin.Tests
             _plugin.Initialize();
             _plugin.Load(_host);
             Run(3);
-            Assert.True(_host.Shown.Wait(5000));
+            Assert.True(_host.Shown.Wait(Patience.Limit));
             Assert.Contains("does not have the Dell interface", _host.Dialogs.Single());
             Assert.Contains(_host.Lines, l => l.Contains("Invalid namespace"));
             Assert.Empty(_host.ControlSensors);
@@ -353,7 +353,7 @@ namespace FanControl.DellWmiPlugin.Tests
             _plugin = new DellWmiPlugin(_host, _host, new Surroundings { OpenBios = () => throw new UnauthorizedAccessException("Access denied"), Identify = () => new Machine(_model, "1"), Folder = _folder, Clock = () => _sim.Time, Wait = s => { } });
             _plugin.Initialize();
             Run(3);
-            Assert.True(_host.Shown.Wait(5000));
+            Assert.True(_host.Shown.Wait(Patience.Limit));
             Assert.Contains("as administrator", _host.Dialogs.Single());
         }
 

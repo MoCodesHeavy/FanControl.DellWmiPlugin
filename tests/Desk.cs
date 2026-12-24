@@ -148,7 +148,7 @@ namespace FanControl.DellWmiPlugin.Tests
         /// <summary>The only message shown so far. They come on a thread of their own, so it may take a moment.</summary>
         public string Said()
         {
-            System.Threading.SpinWait.SpinUntil(() => { lock (Dialogs) return Dialogs.Count > 0; }, 5000);
+            System.Threading.SpinWait.SpinUntil(() => { lock (Dialogs) return Dialogs.Count > 0; }, Patience.Limit);
             lock (Dialogs)
                 return Dialogs.Single();
         }

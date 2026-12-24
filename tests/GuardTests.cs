@@ -261,7 +261,7 @@ namespace FanControl.DellWmiPlugin.Tests
                 guard.Beat(true);
                 guard.Beat(true);
             }
-            Assert.True(System.Threading.SpinWait.SpinUntil(() => { try { return File.ReadAllLines(heard).Length == 3; } catch (IOException) { return false; } }, 10000));
+            Assert.True(System.Threading.SpinWait.SpinUntil(() => { try { return File.ReadAllLines(heard).Length == 3; } catch (IOException) { return false; } }, Patience.Limit));
             Assert.Equal(new[] { Watchdog.Given, Watchdog.Taken, Watchdog.Taken }, File.ReadAllLines(heard));
 
             using (var guard = GuardProcess.Start(new ProcessStartInfo(Environment.GetEnvironmentVariable("ComSpec"), "/d /c exit")))
