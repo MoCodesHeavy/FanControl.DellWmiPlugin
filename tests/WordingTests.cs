@@ -1,3 +1,4 @@
+using System;
 using System.Linq;
 using FanControl.DellWmiPlugin.Dashboard;
 using Xunit;
@@ -165,6 +166,22 @@ namespace FanControl.DellWmiPlugin.Tests
             s.Idle = true;
             Assert.Contains("switch on the fan", Wording.UnderModes(s, Pick.Ultra));
             Assert.Contains("only your curve", Wording.UnderModes(new Status(), Pick.Curve));
+        }
+
+        [Fact]
+        public void Parts_without_a_name_are_summed_up()
+        {
+            var s = new Status { Charge = 80 };
+            Func<string, float, Status.Part> part = (name, temp) => new Status.Part { Name = name, Temp = temp };
+            s.Parts.AddRange(new[] { part("Memory", 38), part("Other part 1", 40), part("Other part 2", 25), part("Other part 3", 33.4f) });
+            Assert.Equal("Memory 38 °C    Other parts 25 to 40 °C    Battery 80%", Wording.Others(s));
+            s.Parts.RemoveRange(2, 2);
+            s.Parts[1].Name = "Other part";
+            s.Charge = null;
+            Assert.Equal("Memory 38 °C    Other part 40 °C", Wording.Others(s));
+            s.Parts = new System.Collections.Generic.List<Status.Part> { part("Other part 1", 30), part("Other part 2", 30.2f) };
+            Assert.Equal("Other parts 30 °C", Wording.Others(s));
+            Assert.Equal("", Wording.Others(new Status()));
         }
 
         [Fact]

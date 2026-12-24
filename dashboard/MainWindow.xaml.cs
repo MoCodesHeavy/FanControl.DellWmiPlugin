@@ -99,10 +99,7 @@ namespace FanControl.DellWmiPlugin.Dashboard
             if (s.SecondsLeft > 0)
                 Remaining.Text = Wording.Brief(s);
 
-            var others = s.Parts.Select(p => p.Name + " " + Wording.Degrees(p.Temp)).ToList();
-            if (s.Charge.HasValue)
-                others.Add("Battery " + s.Charge + "%");
-            Others.Text = string.Join("    ", others);
+            Others.Text = Wording.Others(s);
             Remarks.Text = string.Join("\n", new[] { Wording.SoFar(_history), Wording.Cooling(s) }.Where(t => t.Length > 0));
             Redraw();
         }

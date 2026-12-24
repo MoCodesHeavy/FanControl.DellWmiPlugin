@@ -67,6 +67,21 @@ namespace FanControl.DellWmiPlugin.Dashboard
 
         public static string TemperatureLabel(Status s) => "Processor temperature" + (s.Target.HasValue ? ", aiming for " + Degrees(s.Target.Value) : "");
 
+        /// <summary>Everything else that has a sensor. Many BIOSes don't say what most of them belong to.</summary>
+        public static string Others(Status s)
+        {
+            var nameless = s.Parts.Where(p => p.Name.StartsWith("Other part")).Select(p => p.Temp).ToList();
+            var all = s.Parts.Where(p => nameless.Count < 2 || !p.Name.StartsWith("Other part")).Select(p => p.Name + " " + Degrees(p.Temp)).ToList();
+            if (nameless.Count > 1)
+            {
+                string low = Degrees(nameless.Min()), high = Degrees(nameless.Max());
+                all.Add("Other parts " + (low == high ? high : low.Substring(0, low.IndexOf(' ')) + " to " + high));
+            }
+            if (s.Charge.HasValue)
+                all.Add("Battery " + s.Charge + "%");
+            return string.Join("    ", all);
+        }
+
         public static string TimeLeft(int seconds) => seconds / 60 + ":" + (seconds % 60).ToString("00", English);
 
         public static string Brief(Status s) => (s.Pick == Pick.Full ? "Full speed" : s.Pick.ToString()) + " for another " + TimeLeft(s.SecondsLeft);

@@ -38,7 +38,7 @@ namespace FanControl.DellWmiPlugin
                 case Motive.WorkAhead: return (watts.HasValue ? "At " + N(watts.Value) + " W the processor would soon get too warm for " + p.Name : "The processor is warming up") + ", so the fan speeds up early.";
                 case Motive.OtherPart: return warmest == null ? "Another part is warm, so there is more air than the processor needs."
                     : "The " + Name(warmest).ToLowerInvariant() + " is at " + N(warmest.Value ?? 0) + " °C, so there is more air than the processor needs.";
-                case Motive.Waiting: return "Less air would do right now. " + p.Name + " takes its time before it slows the fan down, in case the work comes back.";
+                case Motive.Waiting: return "Less air would do now, but " + p.Name + " waits a while in case the work comes back.";
                 case Motive.NotNeeded: return "The laptop stays cool enough without the fan.";
                 default: return top ? p.Name + " aims for " + target + ", and this is all the fan has." : "This is the slowest speed that keeps the processor below about " + target + ".";
             }
