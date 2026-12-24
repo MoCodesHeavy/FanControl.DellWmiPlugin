@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- Part of Windows 10 and 11, so this runs whichever edition of FanControl is installed. -->
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>DellWmi.Dashboard</AssemblyName>
+    <RootNamespace>FanControl.DellWmiPlugin.Dashboard</RootNamespace>
+    <Version>1.5.0</Version>
+    <ApplicationIcon>icon.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Description>Shows what the Dell WMI plugin for FanControl is doing, and lets you pick a fan mode.</Description>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="icon.ico" />
+    <!-- The very same code as in the plugin, so that both speak the same language. -->
+    <Compile Include="..\src\Status.cs" LinkBase="shared" />
+  </ItemGroup>
+
+</Project>

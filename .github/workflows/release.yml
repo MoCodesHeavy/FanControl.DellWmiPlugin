@@ -35,10 +35,12 @@ jobs:
         run: dotnet build src -c Release
       - name: Build the guard
         run: dotnet build guard -c Release
+      - name: Build the dashboard
+        run: dotnet build dashboard -c Release
       - name: Pack
         run: |
           New-Item -ItemType Directory dist | Out-Null
-          Copy-Item src/bin/Release/netstandard2.0/FanControl.DellWmiPlugin.dll, guard/bin/Release/net48/DellWmi.Guard.exe dist
+          Copy-Item src/bin/Release/netstandard2.0/FanControl.DellWmiPlugin.dll, guard/bin/Release/net48/DellWmi.Guard.exe, dashboard/bin/Release/net48/DellWmi.Dashboard.exe dist
           Compress-Archive dist/* FanControl.DellWmiPlugin.zip
       - uses: actions/upload-artifact@v4
         with:

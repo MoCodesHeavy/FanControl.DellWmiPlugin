@@ -55,6 +55,9 @@ namespace FanControl.DellWmiPlugin
         private IDisposable _sleep;
         private IGuard _guard;
         private bool _guardTold;
+        private IDashboard _dashboard;
+        private Steering _steering = new Steering();
+        private readonly Dictionary<FanChannel, float?> _curve = new Dictionary<FanChannel, float?>(); // what FanControl asks for
         private readonly Dictionary<string, Repeated> _repeated = new Dictionary<string, Repeated>();
 
         public DellWmiPlugin() : this(null, null) { }
@@ -97,6 +100,7 @@ namespace FanControl.DellWmiPlugin
                     PrepareScan();
                     PrepareHeatWatch();
                     PrepareForTheWorst();
+                    PrepareDashboard();
 
                     if (!_exitHookAdded)
                     {
@@ -180,6 +184,7 @@ namespace FanControl.DellWmiPlugin
                     ShowMessage();
                     return;
                 }
+                HearDashboard();
                 double started = _clock();
                 _rhythm.Beat(started);
                 // A plugin that can't reach the BIOS keeps quiet, so that the guard tries it its own way.
@@ -189,7 +194,10 @@ namespace FanControl.DellWmiPlugin
                     _breaks = _rhythm.Breaks; // a curve was quicker than the first update
                 bool interrupted = _rhythm.Breaks != _breaks;
                 if (started < _restUntil && !interrupted)
+                {
+                    TellDashboard();
                     return;
+                }
                 try
                 {
                     // Some BIOSes wake up without knowing that the fans are theirs. And at the start, who knows what was before.
@@ -215,6 +223,7 @@ namespace FanControl.DellWmiPlugin
                             _control.Tick(_clock());
                     }
                     WatchHeat();
+                    Steer();
                     ClearMarker();
                     NoteWhoHasTheFans();
                     ReportStranded();
@@ -230,10 +239,12 @@ namespace FanControl.DellWmiPlugin
                     {
                         _hw.Forget();
                         WatchHeat(); // so that the autopilots know that they see nothing
+                        Steer();
                     }
                 }
                 if (_smm.Slow && !_hw.Alarming)
                     _restUntil = _clock() + Math.Min(LongestRest, RestShare * (_clock() - started));
+                TellDashboard();
             }
         }
 
@@ -610,21 +621,192 @@ namespace FanControl.DellWmiPlugin
         {
             lock (_lock)
             {
-                if (_control == null || !_control.Knows(fan) || _control.RequestedFor(fan) == percent)
+                if (_control == null || !_control.Knows(fan))
                     return;
-                _control.Request(fan, percent);
-                if (Scanning || !_rhythm.Regular)
-                    return; // applied when the scan is over, or the laptop awake
-                try
-                {
-                    _control.Apply(_clock());
-                    NoteWhoHasTheFans();
-                }
-                catch (Exception ex)
-                {
-                    LogRarely("set", "Setting fan " + (fan.Index + 1) + " failed: " + ex.Message);
-                }
+                _curve[fan] = percent;
+                Steer();
             }
+        }
+
+        /// <summary>
+        /// Passes on what is wanted of each fan: what its curve says, or what the user has picked in the dashboard. A fan that
+        /// is switched off in FanControl belongs to the BIOS, whatever was picked.
+        /// </summary>
+        private void Steer()
+        {
+            var pick = Picked;
+            float? percent = pick == Pick.Full ? 100 : PilotFor(pick)?.Percent; // null leaves it to the curve
+            var changed = new List<FanChannel>();
+            foreach (var fan in _hw.Fans)
+            {
+                float? curve = CurveFor(fan), wanted = curve.HasValue ? percent ?? curve : null;
+                if (_control.RequestedFor(fan) == wanted)
+                    continue;
+                _control.Request(fan, wanted);
+                changed.Add(fan);
+            }
+            if (changed.Count == 0 || Scanning || !_rhythm.Regular)
+                return; // applied when the scan is over, or the laptop awake
+            try
+            {
+                _control.Apply(_clock());
+                NoteWhoHasTheFans();
+            }
+            catch (Exception ex)
+            {
+                LogRarely("set", "Setting fan " + (changed[0].Index + 1) + " failed: " + ex.Message);
+            }
+        }
+
+        private float? CurveFor(FanChannel fan)
+        {
+            float? percent;
+            return _curve.TryGetValue(fan, out percent) ? percent : null;
+        }
+
+        private Pick Picked => _steering.Now(_clock(), _power.OnBattery);
+        private Autopilot PilotFor(Pick pick) => _heat?.Pilots.FirstOrDefault(p => p.Name == pick.ToString());
+
+        // ---- dashboard -----------------------------------------------------------
+
+        private PowerSource _power;
+        private Likeness _likeness = new Likeness();
+
+        private void PrepareDashboard()
+        {
+            _curve.Clear();
+            _likeness = new Likeness();
+            _steering = new Steering();
+            _power = new PowerSource();
+            var saved = Steering.Parse(_store.LoadChoices());
+            try { _dashboard = _world.StartDashboard?.Invoke(!saved.Seen); }
+            catch (Exception ex) { Log("The dashboard could not be started: " + ex.Message); }
+            if (_dashboard != null)
+                _steering = saved;
+            else if (saved.Always != Pick.Curve || saved.Battery.HasValue)
+                Log("What was picked in the dashboard does not count while there is no " + Surroundings.DashboardFileName + " next to the plugin. The curves decide.");
+        }
+
+        private void HearDashboard()
+        {
+            if (_dashboard == null)
+                return;
+            try
+            {
+                if (_dashboard.Gone)
+                {
+                    DropDashboard("The dashboard has ended, so the curves decide until FanControl is restarted.");
+                    return;
+                }
+                if (_world.Power != null)
+                    _power = _world.Power();
+                string command, before = _steering.Write();
+                while (_dashboard.TryHear(out command))
+                    _steering.Obey(command, _clock());
+                string after = _steering.Write();
+                if (after != before)
+                    _store.SaveChoices(after);
+            }
+            catch (Exception ex) { DropDashboard(Failure(ex)); }
+        }
+
+        private void TellDashboard()
+        {
+            if (_dashboard == null)
+                return;
+            try { _dashboard.Show(TakeStock().Write()); }
+            catch (Exception ex) { DropDashboard(Failure(ex)); }
+        }
+
+        private static string Failure(Exception ex) => "The dashboard failed and is left out until FanControl is restarted: " + ex.Message;
+
+        /// <summary>It is a convenience, so it must never get in the way of the fans. Without it, the curves decide.</summary>
+        private void DropDashboard(string message)
+        {
+            Log(message);
+            var broken = _dashboard;
+            _dashboard = null;
+            _steering = new Steering();
+            try { broken.Dispose(); }
+            catch (Exception) { /* nothing more to lose */ }
+        }
+
+        private Status TakeStock()
+        {
+            double now = _clock();
+            var pick = Picked;
+            if (_heat != null && !Scanning)
+                _likeness.Note(_heat.Pilots, _hw.Fans.Max(f => CurveFor(f)));
+            var s = new Status
+            {
+                Model = _machine.Model,
+                Temp = _hw.CpuTemp?.Value,
+                Pick = pick,
+                Always = _steering.Always,
+                Battery = _steering.Battery,
+                CurveFollows = Status.PickFrom(_likeness.Found?.Name),
+                SecondsLeft = _steering.SecondsLeft(now),
+                OnBattery = _power.OnBattery,
+                Charge = _power.Charge,
+                HasModes = _heat != null && _machine.Known,
+                Idle = _hw.Fans.All(f => CurveFor(f) == null),
+                Parts = Reasons.Parts(_hw.Temps.Where(t => t != _hw.CpuTemp)).ToList(),
+                Why = Explain(pick),
+            };
+            if (!s.Idle)
+                s.Target = PilotFor(pick)?.Target;
+            foreach (var fan in _hw.RealFans)
+            {
+                var plan = _control.PlanFor(fan);
+                s.Fans.Add(new Status.Fan { Number = fan.Index + 1, Rpm = fan.Rpm, TopRpm = plan.KnowsSpeeds ? plan.Top.Rpm : (float?)null, Percent = _control.RequestedFor(fan) ?? plan.PercentOf(fan.Rpm) });
+            }
+            if (_heat == null)
+                return s;
+            s.Watts = _heat.Watts;
+            s.Ahead = _heat.Ahead.ToList();
+            s.Learned = _heat.Ahead.Count > 0;
+            s.CoolingDaysMissing = _heat.Health.DaysMissing;
+            if (_heat.Health.Ratio.HasValue)
+                s.CoolingWorse = (int)Math.Round((_heat.Health.Ratio.Value - 1) * 100);
+            return s;
+        }
+
+        private string Explain(Pick pick)
+        {
+            if (_hw.Fans.Count == 0)
+                return "This laptop's BIOS reports no fans.";
+            if (!_machine.Known)
+                return "The plugin can't find out which model this laptop is, so it only shows the fans.";
+            if (_failures > 0)
+                return "The BIOS does not answer at the moment. The plugin keeps trying.";
+            if (Scanning)
+                return "The plugin is measuring what your fans can do, so they change speed a few times. After that, your choice counts again.";
+            if (_hw.Fans.All(f => CurveFor(f) == null))
+                return "The BIOS has the fans, because they are switched off in FanControl.";
+            if (!_rhythm.Regular)
+                return "FanControl has just started or the laptop has just woken up, so the BIOS has the fans for a few more seconds.";
+            if (_control.LeftAlone)
+                return "This laptop's BIOS does not let go of its fans, so it has them for now. The plugin tries again later.";
+            if (_control.Rescuing)
+                return "Full speed was not enough, so the BIOS has the fans until it is cooler.";
+            if (_control.Emergency)
+                return "A part has reached 95 °C, so the fans run at full speed, whatever was picked.";
+            if (pick == Pick.Full)
+                return "The fans run at full speed because you asked for it.";
+
+            float asked = _hw.Fans.Max(f => CurveFor(f) ?? 0);
+            string start = "";
+            var pilot = PilotFor(pick);
+            if (pilot == null)
+            {
+                pilot = _likeness.Found;
+                if (pilot == null)
+                    return "Your curve in FanControl asks for " + Reasons.N(asked) + "%.";
+                start = "Your curve in FanControl follows " + pilot.Name + ". ";
+            }
+            var plans = _hw.RealFans.Select(f => _control.PlanFor(f)).ToList();
+            return start + Reasons.For(pilot, _hw.CpuTemp?.Value, _heat.Watts, _hw.OtherParts.OrderByDescending(t => t.Lasting).FirstOrDefault(),
+                pilot.Percent.HasValue && plans.All(p => p.Pick(pilot.Percent.Value) == p.Top));
         }
 
         internal float? PercentFor(FanChannel fan)
@@ -677,6 +859,8 @@ namespace FanControl.DellWmiPlugin
             _sleep = null;
             _guard?.Dispose();
             _guard = null;
+            _dashboard?.Dispose();
+            _dashboard = null;
             _heat?.Dispose();
             _heat = null;
             _smm?.Dispose();

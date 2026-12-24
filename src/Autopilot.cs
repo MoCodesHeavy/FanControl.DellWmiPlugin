@@ -26,6 +26,7 @@ namespace FanControl.DellWmiPlugin
         private const double TrendAhead = 5;       // seconds; further, and every short burst looks like the end of the world
         private const float RampBelow = 18, RampAbove = 4; // °C around the target, without a forecast
 
+        private const float CoolingDown = -0.03f;  // °C per second
         private const float OthersTarget = 70;     // °C; an autopilot with this target looks after the others as they are
 
         public readonly string Name;
@@ -48,7 +49,14 @@ namespace FanControl.DellWmiPlugin
         public int? Percent { get; private set; }
 
         /// <summary>For when there is nothing to go by.</summary>
-        public void FullSpeed() => Percent = 100;
+        public void FullSpeed()
+        {
+            Percent = 100;
+            Why = Motive.Blind;
+        }
+
+        /// <summary>For users who wonder. Nothing depends on it.</summary>
+        public Motive Why { get; private set; }
 
         /// <param name="trend">Smoothed change of the temperature, in °C per second.</param>
         /// <param name="outlook">Null if nobody can tell what is coming.</param>
@@ -71,7 +79,8 @@ namespace FanControl.DellWmiPlugin
             float limit = Target - _trim;
 
             int needed, enough; // now, and for a good while
-            if (temp >= Math.Min(Ceiling, Target + FarOver))
+            bool hot = temp >= Math.Min(Ceiling, Target + FarOver);
+            if (hot)
                 needed = enough = top;
             else if (outlook != null)
             {
@@ -85,6 +94,7 @@ namespace FanControl.DellWmiPlugin
                 enough = Slowest(choices, c => c >= Ramp(Math.Max(temp, ahead) + MarginSlower));
             }
 
+            int forProcessor = enough;
             if (others != null)
             {
                 float early = (OthersTarget - Target) / 4; // the cooler this one likes it, the sooner
@@ -92,6 +102,13 @@ namespace FanControl.DellWmiPlugin
                 enough = Math.Max(enough, Slowest(choices, c => c >= others(early + MarginSlower)));
             }
 
+            Choose(now, needed, enough, outlook == null, choices);
+            Why = hot ? Motive.TooHot : Percent == 0 ? Motive.NotNeeded : Percent > enough || (Percent > needed && trend < CoolingDown) ? Motive.Waiting : enough > forProcessor ? Motive.OtherPart
+                : now - _raised < RestAfterRaise ? Motive.WorkAhead : Motive.JustRight;
+        }
+
+        private void Choose(double now, int needed, int enough, bool inDoubt, IReadOnlyList<int> choices)
+        {
             if (Percent == null || needed > Percent)
             {
                 if (Percent == null || Percent == choices[0])
@@ -101,7 +118,7 @@ namespace FanControl.DellWmiPlugin
                 return;
             }
             // Slower in small steps, and never so soon that it has to be taken back.
-            if (enough >= Percent || now - _raised < (outlook == null ? RestInDoubt : Eager ? EagerRest : RestAfterRaise) || now - _lowered < SecondsPerStep)
+            if (enough >= Percent || now - _raised < (inDoubt ? RestInDoubt : Eager ? EagerRest : RestAfterRaise) || now - _lowered < SecondsPerStep)
                 return;
             int next = choices.Last(c => c < Percent);
             if (next < enough || (next == choices[0] && now - _started < RestAfterStart))

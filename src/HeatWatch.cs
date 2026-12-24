@@ -53,6 +53,9 @@ namespace FanControl.DellWmiPlugin
         public float? Watts { get; private set; }
         /// <summary>The temperature to expect in a moment. Until it has learned enough, simply the temperature.</summary>
         public float? Forecast { get; private set; }
+        private static readonly float[] Nothing = new float[0];
+        /// <summary>The way there, in steps of <see cref="Status.AheadStep"/> seconds. Empty until it has learned enough.</summary>
+        public IReadOnlyList<float> Ahead { get; private set; } = Nothing;
 
         /// <summary>Call once a second.</summary>
         /// <param name="air">Fan speed as a share of the fastest; null if it can't be read.</param>
@@ -63,6 +66,7 @@ namespace FanControl.DellWmiPlugin
         public void Tick(double now, float? temp, float? air, IReadOnlyList<int> choices, Func<int, float> airAt, float? asked, IReadOnlyList<TempChannel> others = null)
         {
             Watts = _meter?.Read();
+            Ahead = Nothing;
             if (temp == null)
             {
                 Forecast = null;
@@ -89,6 +93,8 @@ namespace FanControl.DellWmiPlugin
             bool knows = Watts != null && air != null && Model.Trusted;
             _strongest = Math.Max(Math.Max(LeastBurst, _fastLoad), gap ? _strongest : _strongest * Math.Exp(-seconds / BurstMemory));
             Forecast = knows ? Model.Walk(Model.Now.Value, (float)_fastLoad, air.Value, ForecastSeconds).Temp : temp;
+            if (knows)
+                Ahead = Enumerable.Range(1, ForecastSeconds / Status.AheadStep).Select(i => Model.Walk(Model.Now.Value, (float)_fastLoad, air.Value, i * Status.AheadStep).Temp).ToList();
 
             if (Stuck)
             {

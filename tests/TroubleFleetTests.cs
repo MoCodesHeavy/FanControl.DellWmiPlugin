@@ -32,6 +32,15 @@ namespace FanControl.DellWmiPlugin.Tests
             public double StillSince = double.PositiveInfinity;
             public Action<string> Tell;
 
+            // Every other user also has the dashboard, and clicks around in it.
+            public Random Clicks;
+            public readonly DashboardTests.Screen Screen = new DashboardTests.Screen();
+            public readonly Steering Picks = new Steering();
+            public double BriefUntil = double.NegativeInfinity;
+            /// <summary>True if only the curve counts, so that the speed to expect is known.</summary>
+            public bool CurveDecides => Screen.Ended || Picks.Always == Pick.Curve && Picks.Battery == null && Sim.Time > BriefUntil && Screen.Clicks.Count == 0;
+            public int DashboardsEnded;
+
             public bool Out => Sim.Time < OutUntil;
             public T Any<T>(params T[] options) => options[Random.Next(options.Length)];
             public bool Chance(double share) => Random.NextDouble() < share;
@@ -119,6 +128,18 @@ namespace FanControl.DellWmiPlugin.Tests
                 s.Guards.Add(guard);
                 return guard;
             };
+            if (seed % 2 == 1)
+            {
+                s.Clicks = new Random(-seed);
+                s.Traits.Add("dashboard");
+                s.Desk.StartDashboard = welcome => { s.Screen.Ended = false; return s.Screen; };
+                s.Screen.Heard = command => // which may be long after the click, if the laptop falls asleep over it
+                {
+                    s.Picks.Obey(command, sim.Time);
+                    if (s.Picks.SecondsLeft(sim.Time) > 0)
+                        s.BriefUntil = sim.Time + s.Picks.SecondsLeft(sim.Time) + 60;
+                };
+            }
             return s;
         }
 
@@ -156,9 +177,29 @@ namespace FanControl.DellWmiPlugin.Tests
             }
         }
 
+        private static void Click(Story s)
+        {
+            if (s.Clicks == null || s.Clicks.Next(3) > 0)
+                return;
+            if (s.Clicks.Next(25) == 0)
+            {
+                s.DashboardsEnded += s.Screen.Ended ? 0 : 1;
+                s.Screen.Ended = true; // until FanControl is started again
+                s.Events.Add("[dashboard ends]");
+                return;
+            }
+            int seconds = s.Clicks.Next(20, 400);
+            string pick = ((Pick)s.Clicks.Next(6)).ToString();
+            string command = new[] { "always " + pick, "always Curve", "always Curve", "battery " + pick, "battery same", "battery same", "brief " + pick + " " + seconds, "brief over" }[s.Clicks.Next(8)];
+            s.Desk.Power = new PowerSource { OnBattery = s.Clicks.Next(2) == 0 };
+            s.Screen.Clicks.Enqueue(command);
+            s.Events.Add("[" + command + (s.Desk.Power.OnBattery ? " on battery]" : "]"));
+        }
+
         private static void Something(Story s)
         {
             var d = s.Desk;
+            Click(s);
             switch (s.Random.Next(12))
             {
                 case 0:
@@ -266,10 +307,10 @@ namespace FanControl.DellWmiPlugin.Tests
                 if (!s.Sim.BiosInControl)
                     s.Problem("nobody asks for anything, but the BIOS does not have the fans");
             }
-            else if (!s.Sim.BiosInControl && !(s.Sim.StealAfter < 1) && !s.Deaf && (hot || s.Asked == 100) && !s.AllOut())
+            else if (!s.Sim.BiosInControl && !(s.Sim.StealAfter < 1) && !s.Deaf && (hot || (s.Asked == 100 && s.CurveDecides)) && !s.AllOut())
                 s.Problem((hot ? "hot" : "asked for 100 %") + ", but the fans run at " + string.Join("/", Enumerable.Range(0, s.Fans).Select(f => s.Sim.Rpm(f).ToString("0"))));
             // A BIOS that neither admits it nor says how fast its fans should be leaves nothing to notice it by.
-            else if (s.Sim.BiosInControl && !s.Fights && !s.Deaf && !s.Rejects && !hot && !(s.Sim.ListsNothing && s.Desk.Lines.Count(l => l.Contains("have been measured")) == 0))
+            else if (s.CurveDecides && s.Sim.BiosInControl && !s.Fights && !s.Deaf && !s.Rejects && !hot && !(s.Sim.ListsNothing && s.Desk.Lines.Count(l => l.Contains("have been measured")) == 0))
             {
                 // At nearly the same speed, neither the plugin nor anybody else can tell the difference. The same goes for
                 // a fan with a nonsense speed that reports the right stage. If it does not even do that, nothing it says can be
@@ -348,7 +389,7 @@ namespace FanControl.DellWmiPlugin.Tests
                                 Run(s, 15);
                             Check(s);
                         }
-                        int restarts = 1 + s.Events.Count(e => e == "restart" || e == "crash");
+                        int restarts = 1 + s.DashboardsEnded + s.Events.Count(e => e == "restart" || e == "crash");
                         if (s.Desk.Lines.Count > 12 * restarts + 40)
                             s.Problem(s.Desk.Lines.Count + " log lines in " + (s.Sim.Time / 3600).ToString("0.0") + " h with " + restarts + " starts");
                         s.Desk.Close();

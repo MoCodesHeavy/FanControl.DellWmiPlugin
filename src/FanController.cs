@@ -122,6 +122,9 @@ namespace FanControl.DellWmiPlugin
         /// <summary>Set if the whole laptop stands still for a moment at every call to the BIOS.</summary>
         public bool Slow { get; set; }
 
+        /// <summary>True while something is so hot that the curve no longer counts.</summary>
+        public bool Emergency => _emergency;
+
         /// <summary>True while the BIOS has the fans because full speed was not enough.</summary>
         public bool Rescuing => _rescuedSince.HasValue;
 

@@ -120,14 +120,26 @@ namespace FanControl.DellWmiPlugin
         /// <summary>Null if there is nothing yet, or nothing readable: it can all be learned again.</summary>
         public string LoadHeat()
         {
-            try { return File.Exists(HeatFile) ? File.ReadAllText(HeatFile) : null; }
-            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { return null; }
+            return Read(HeatFile);
         }
 
         /// <summary>Never throws, as nothing depends on it.</summary>
-        public void SaveHeat(string text)
+        public void SaveHeat(string text) => Write(HeatFile, text);
+
+        /// <summary>What the user has picked in the dashboard.</summary>
+        public string ChoicesFile => Path.Combine(_folder, "DellWmi.choices.txt");
+        public string LoadChoices() => Read(ChoicesFile);
+        public void SaveChoices(string text) => Write(ChoicesFile, text);
+
+        private static string Read(string path)
         {
-            try { WriteThrough(HeatFile, text); }
+            try { return File.Exists(path) ? File.ReadAllText(path) : null; }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { return null; }
+        }
+
+        private static void Write(string path, string text)
+        {
+            try { WriteThrough(path, text); }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { }
         }
 

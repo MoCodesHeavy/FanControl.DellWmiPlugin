@@ -22,6 +22,8 @@
     <Reference Include="FanControl.Plugins">
       <HintPath>..\lib\FanControl.Plugins.dll</HintPath>
     </Reference>
+    <!-- What the dashboard says and remembers; its window needs a screen. -->
+    <Compile Include="..\dashboard\History.cs;..\dashboard\Wording.cs" LinkBase="dashboard" />
     <None Include="reports\*.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="recordings\*.csv" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

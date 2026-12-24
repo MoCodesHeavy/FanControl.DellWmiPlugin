@@ -64,6 +64,9 @@ namespace FanControl.DellWmiPlugin.Tests
         /// <summary>What Windows calls before the laptop goes to sleep (true) and after it (false).</summary>
         public Action<bool> Sleep;
         public Func<IGuard> StartGuard;
+        /// <summary>Gets true if the dashboard has never been opened on this laptop.</summary>
+        public Func<bool, IDashboard> StartDashboard;
+        public PowerSource Power = new PowerSource();
         /// <summary>Seconds the plugin made FanControl wait at the start.</summary>
         public double Waited;
         private double _watts;
@@ -104,6 +107,8 @@ namespace FanControl.DellWmiPlugin.Tests
                 Wait = seconds => Waited += seconds,
                 WatchSleep = notify => { Sleep = notify; return new Ended { Action = () => Sleep = null }; },
                 StartGuard = StartGuard,
+                StartDashboard = StartDashboard,
+                Power = () => Power,
             });
             _plugin.Initialize();
             _plugin.Load(this);

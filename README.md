@@ -6,6 +6,7 @@ The built-in Dell plugin talks to the BIOS through the old I/O-port SMM interfac
 
 ## What you get
 
+- **A live dashboard** (new): temperature, power and fan speed with a look 20 seconds ahead, one sentence that says why the fan does what it does, and fan modes to click
 - **Fan RPM** for each fan the BIOS reports
 - **Fan control** per fan, paired automatically with its RPM sensor
 - **An automatic fan scan** that finds out which speeds your laptop really has, and a report that shows them
@@ -44,7 +45,7 @@ Get-CimClass -Namespace root\dcim\sysman\diagnostics -ClassName LegacyDiags | Se
 
 1. Download [`FanControl.DellWmiPlugin.zip`](../../releases/latest/download/FanControl.DellWmiPlugin.zip) from the [latest release](../../releases/latest).
 2. Close FanControl: right-click its icon next to the clock and choose Exit. Don't end it in Task Manager.
-3. Create the folder `C:\Program Files (x86)\FanControl\Plugins\DellWmi` and copy both files from the zip into it: `FanControl.DellWmiPlugin.dll` is the plugin, `DellWmi.Guard.exe` is [the guard](#the-guard). The plugin also works without the guard.
+3. Create the folder `C:\Program Files (x86)\FanControl\Plugins\DellWmi` and copy the three files from the zip into it: `FanControl.DellWmiPlugin.dll` is the plugin, `DellWmi.Guard.exe` is [the guard](#the-guard) and `DellWmi.Dashboard.exe` is [the dashboard](#the-dashboard). The plugin also works without the other two.
 4. Move the built-in `Plugins\DellPlugin` folder out of `Plugins`. On laptops it doesn't support it only produces errors, and on the others two plugins would fight over the same fans.
 5. Start FanControl as administrator.
 
@@ -68,6 +69,27 @@ if (Get-Process FanControl -ErrorAction SilentlyContinue) {
 
 If FanControl reports missing `Dell/...` sensors afterwards, those entries belong to the old plugin. Remove the old cards from your configuration.
 
+## The dashboard
+
+![The dashboard in light and dark, showing a simulated laptop](docs/dashboard.png)
+
+The dashboard starts together with FanControl and shows the processor's temperature as a number next to the clock. Click that number to open it. Windows 11 may keep it behind the small arrow there. You can drag it out.
+
+It shows what the laptop is doing, how warm the processor will be in 20 seconds, and in one sentence why the fan runs the way it does. It needs a few minutes of use before it can look ahead, and laptops that don't report their power never get that part.
+
+**Who sets the fan speed** is up to you:
+
+- **My curve:** the curve you set in FanControl, as always. This is what you have until you pick something else.
+- **Quiet, Balanced, Cool, Ultra:** the [autopilot](#autopilot) takes over. You don't need a curve for it.
+- **On battery, switch to Quiet:** changes the mode when you unplug the laptop, and back when you plug it in.
+- **Full speed for 10 minutes** and **Quiet for 30 minutes** end by themselves.
+
+The fan's control has to be switched on in FanControl. If you switch it off there, the BIOS has the fan, whatever you picked here. The [emergency override](#safety) also counts more than any mode.
+
+> **This is new and has only been tried with a simulated laptop so far.** If something looks wrong, please open an issue with a screenshot.
+
+**If you don't want it:** close FanControl and delete `DellWmi.Dashboard.exe`. Your curves then decide again.
+
 ## The fan scan
 
 Dell laptop fans run at a few fixed stages, not at any speed you like. How many there are, and what they do, differs per model. The BIOS lists a speed for each stage, but that list can't always be trusted. So the plugin measures them.
@@ -86,6 +108,7 @@ You'll find these files next to the plugin's DLL:
 | `DellWmi.fans.taken` | Only there while a curve controls the fans. It tells the next start whether they were given back |
 | `DellWmi.heat.txt` | What the [autopilot](#autopilot) has learned about your laptop. Delete it to start learning afresh |
 | `DellWmi.smooth.txt` | Only there if you create it, to ask for [smooth speeds](#smooth-speeds) |
+| `DellWmi.choices.txt` | The mode you picked in [the dashboard](#the-dashboard) |
 
 The report has a button that opens a GitHub issue with the results filled in. They contain the laptop model, the BIOS version and fan speeds, but no service tag or personal data. Nothing is sent until you submit the issue.
 
@@ -128,7 +151,7 @@ The autopilot looks ahead. It reads how much power the processor draws, which Wi
 
 > **This is new and has only run for a few hours on one real laptop so far,** a Latitude 5540: nearly all of that with Ultra, and a few minutes with Balanced. Quiet and Cool have only run in simulation. If you try it, please tell us how it does.
 
-**To use it:**
+**To use it,** pick a mode in [the dashboard](#the-dashboard). Or build it into a curve of your own:
 
 1. In FanControl, add a **Linear** curve from 0 °C, 0% to 100 °C, 100%.
 2. As its temperature source, choose one of these:
@@ -203,20 +226,21 @@ These come with fan control on some Dells, whichever program does it. The plugin
 
 ## Build from source
 
-Requires the .NET 10 SDK, and Windows for the guard.
+Requires the .NET 10 SDK, and Windows for the guard and the dashboard.
 
 ```
 dotnet build src -c Release
 dotnet build guard -c Release
+dotnet build dashboard -c Release
 ```
 
-The outputs are `src/bin/Release/netstandard2.0/FanControl.DellWmiPlugin.dll` and `guard/bin/Release/net48/DellWmi.Guard.exe`. One DLL serves both editions of FanControl. The `lib` folder holds `FanControl.Plugins.dll`, which is only needed to compile.
+The outputs are `src/bin/Release/netstandard2.0/FanControl.DellWmiPlugin.dll`, `guard/bin/Release/net48/DellWmi.Guard.exe` and `dashboard/bin/Release/net48/DellWmi.Dashboard.exe`. One DLL serves both editions of FanControl. The `lib` folder holds `FanControl.Plugins.dll`, which is only needed to compile.
 
 ```
 dotnet test tests
 ```
 
-The tests run the plugin against a simulated laptop, so they don't need a Dell. They run twice, on .NET 10 and on .NET 4.8, and the second needs Windows. Reports from real laptops go into [`tests/reports`](tests/reports) and are checked on every build. Heat recordings are in [`tests/recordings`](tests/recordings). They also run it on thousands of made-up Dells with different fans, BIOSes and heatsinks, many of which misbehave: they take their fans back, report nonsense, crash, freeze or fall asleep at the worst moment. The design notes explain [how the scan decides](docs/superpowers/specs/2026-12-22-fan-scan-design.md), [how smooth speeds work](docs/superpowers/specs/2026-12-23-smooth-speeds-design.md), [how the autopilot learns](docs/superpowers/specs/2026-12-23-autopilot-design.md) and [what can go wrong on a Dell](docs/superpowers/specs/2026-12-23-all-dells-design.md).
+The tests run the plugin against a simulated laptop, so they don't need a Dell. They run twice, on .NET 10 and on .NET 4.8, and the second needs Windows. Reports from real laptops go into [`tests/reports`](tests/reports) and are checked on every build. Heat recordings are in [`tests/recordings`](tests/recordings). They also run it on thousands of made-up Dells with different fans, BIOSes and heatsinks, many of which misbehave: they take their fans back, report nonsense, crash, freeze or fall asleep at the worst moment. The design notes explain [how the scan decides](docs/superpowers/specs/2026-12-22-fan-scan-design.md), [how smooth speeds work](docs/superpowers/specs/2026-12-23-smooth-speeds-design.md), [how the autopilot learns](docs/superpowers/specs/2026-12-23-autopilot-design.md), [what can go wrong on a Dell](docs/superpowers/specs/2026-12-23-all-dells-design.md) and [how the dashboard talks to the plugin](docs/superpowers/specs/2026-12-24-dashboard-design.md).
 
 ## Credits
 

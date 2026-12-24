@@ -21,6 +21,7 @@ namespace FanControl.DellWmiPlugin
 
         public bool Told { get; private set; }
         public int Days => _days.Count;
+        public int DaysMissing => Math.Max(0, Least - _days.Count);
 
         /// <summary>Degrees per watt lately, compared with the best week; null until there is enough to compare.</summary>
         public float? Ratio => _days.Count < Least ? (float?)null
