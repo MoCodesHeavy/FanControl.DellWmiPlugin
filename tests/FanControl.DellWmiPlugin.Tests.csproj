@@ -1,7 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <!-- FanControl comes in two editions, and one DLL has to work in both. -->
+    <TargetFrameworks>net10.0;net48</TargetFrameworks>
+    <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <IsPackable>false</IsPackable>
@@ -21,6 +23,7 @@
       <HintPath>..\lib\FanControl.Plugins.dll</HintPath>
     </Reference>
     <None Include="reports\*.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="recordings\*.csv" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

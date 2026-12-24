@@ -18,7 +18,7 @@ namespace FanControl.DellWmiPlugin
 
         public static string Write(ScanResult scan)
         {
-            var plans = scan.Fans.Select(LevelPlan.From).ToList();
+            var plans = scan.Fans.Select(f => LevelPlan.From(f)).ToList();
             string text = ScanText.Write(scan);
             string laptop = scan.Model.Length == 0 ? "This laptop" : scan.Model.StartsWith("Dell", StringComparison.OrdinalIgnoreCase) ? scan.Model : "Dell " + scan.Model;
 
@@ -27,6 +27,8 @@ namespace FanControl.DellWmiPlugin
                 .Replace("{{sub}}", E("BIOS " + scan.Bios + ", scanned " + scan.Date + " by Dell WMI plugin " + scan.Plugin))
                 .Replace("{{headline}}", E(Headline(scan, plans)))
                 .Replace("{{ranges}}", Ranges(scan, plans))
+                .Replace("{{smooth}}", scan.SwitchAccepted && !scan.SmoothTested && plans.Any(p => FanScanner.WideGaps(p).Count > 0) ? HowToGetSmoothSpeeds : "")
+                .Replace("{{autopilot}}", plans.Any(p => p != null) ? HowToUseTheAutopilot : "")
                 .Replace("{{chart}}", Chart(scan))
                 .Replace("{{stages}}", Stages(scan))
                 .Replace("{{share}}", E(IssueLink(scan, text)))
@@ -40,9 +42,11 @@ namespace FanControl.DellWmiPlugin
             var best = plans.Where(p => p != null).OrderByDescending(p => p.Levels.Count).FirstOrDefault();
             if (best == null)
                 return "The fans did not follow the stages, so the plugin keeps to its standard settings.";
-            int stages = best.Levels.Count(l => !l.Held) - 1;
+            int stages = best.Levels.Count(l => !l.Held && !l.Smooth) - 1;
+            int gaps = best.Levels.Count(l => l.Smooth);
             return (scan.Fans.Count == 1 ? "Your fan has " : "Your fans have ") + stages + " speeds" +
-                (best.Levels.Any(l => l.Held) ? ", and can hold one more in between." : ".") +
+                (gaps > 0 ? (scan.Fans.Count == 1 ? ", and runs" : ", and run") + " smoothly at " + (gaps == stages - 1 ? "nearly any speed in between." : "many speeds in between.")
+                    : best.Levels.Any(l => l.Held) ? ", and can hold one more in between." : ".") +
                 (plans.Contains(null) ? " One fan did not follow the stages." : "");
         }
 
@@ -68,8 +72,9 @@ namespace FanControl.DellWmiPlugin
                 {
                     sb.Append("<tr><td>").Append(r.From <= 0 ? "Up to " + N(r.To) + "%" : r.To >= 100 ? "Above " + N(r.From) + "%" : N(r.From) + "% to " + N(r.To) + "%")
                         .Append("</td><td>").Append(r.Level.Rpm < 1 ? "Off" : Speed(r.Level) + " RPM")
-                        .Append("</td><td>").Append(N(plan.PercentOf(r.Level.Rpm) ?? 0)).Append("%</td><td>")
-                        .Append(r.Level.Held ? "Held between stages " + r.Level.Stage + " and " + r.Level.HighStage : "Stage " + r.Level.Stage).Append("</td></tr>");
+                        .Append("</td><td>").Append(r.Level.Smooth ? "Any value" : N(plan.PercentOf(r.Level.Rpm) ?? 0) + "%").Append("</td><td>")
+                        .Append(r.Level.Smooth ? "Follows the curve (stages " + r.Level.Stage + " and " + r.Level.HighStage + ")"
+                            : r.Level.Held ? "Held between stages " + r.Level.Stage + " and " + r.Level.HighStage : "Stage " + r.Level.Stage).Append("</td></tr>");
                 }
                 sb.Append("</tbody></table>");
             }
@@ -95,6 +100,8 @@ namespace FanControl.DellWmiPlugin
                     row(fan.Stages[i].Stage.ToString(Inv), fan.Stages[i].Listed, fan.Stages[i].Measured, followed || verdicts[i] != Verdict.Level ? Explain(verdicts[i], fan.Stages[i], fan) : "The other stages gave no other speed, not used");
                 foreach (var hold in fan.Holds)
                     row(hold.Low + " to " + hold.High, null, hold.Held, Explain(hold, fan));
+                foreach (var glide in fan.Glides)
+                    row(glide.Low + " to " + glide.High, null, glide.Average, Explain(glide));
             }
             return sb.Append("</tbody></table>").ToString();
         }
@@ -122,6 +129,14 @@ namespace FanControl.DellWmiPlugin
                 case Verdict.HandsBack: return "Aimed for " + Rpm(between.Aimed) + ", but the BIOS kept steering, not used";
                 default: return "Aimed for " + Rpm(between.Aimed) + ", but the fan went back to a stage, not used";
             }
+        }
+
+        private static string Explain(GlideScan glide)
+        {
+            string aimed = "Switched gently between the stages, aiming for " + Rpm(glide.Aimed);
+            if (glide.Works)
+                return aimed + ": the fan stayed between " + Rpm(glide.Lowest) + " and " + Rpm(glide.Highest);
+            return aimed + (glide.Followed ? ", but the fan ran too unevenly, from " + Rpm(glide.Lowest) + " to " + Rpm(glide.Highest) + ", not used" : ", but the fan did not follow, not used");
         }
 
         private static string Chart(ScanResult scan)
@@ -190,7 +205,7 @@ namespace FanControl.DellWmiPlugin
         private static string Short(string step)
         {
             string last = step.Split(',').Last().Trim();
-            return last.StartsWith("Holding") ? "Hold" : last.StartsWith("Back to stage") ? "Stage" + last.Substring("Back to stage".Length)
+            return last.StartsWith("Holding") ? "Hold" : last.StartsWith("Gliding") ? "Glide" : last.StartsWith("Back to stage") ? "Stage" + last.Substring("Back to stage".Length)
                 : last == "Taking control" ? "No stage" : last == "BIOS control" ? "BIOS" : last;
         }
 
@@ -200,11 +215,20 @@ namespace FanControl.DellWmiPlugin
             return link(text).Length <= LongestUrl ? link(text) : link(ScanText.Write(scan, trace: false));
         }
 
-        private static string Speed(FanLevel level) => level.Rpm < 1 ? "Off" : (Math.Round(level.Rpm / 50) * 50).ToString("N0", Inv);
+        private static string Speed(FanLevel level) => level.Smooth ? Speed(level.MinRpm) + " to " + Speed(level.MaxRpm) : level.Rpm < 1 ? "Off" : Speed(level.Rpm);
+        private static string Speed(float rpm) => (Math.Round(rpm / 50) * 50).ToString("N0", Inv);
         private static string Rpm(float? rpm) => rpm.HasValue ? rpm.Value.ToString("N0", Inv) : "–";
         private static string N(float value) => Math.Round(value).ToString("0", Inv);
         private static string N1(double value) => value.ToString("0.#", Inv);
         private static string E(string s) => WebUtility.HtmlEncode(s);
+
+        private const string HowToGetSmoothSpeeds = "<h3>Want the speeds in between?</h3><p>The plugin can try <b>smooth speeds</b>: it switches gently between two stages, so that the fan stays at a speed in between. " +
+            "This is new, so it is off until you ask for it. Create an empty file named <code>" + ScanStore.SmoothFileName + "</code> next to the plugin's DLL and restart FanControl. " +
+            "It then scans the fans again and only uses smooth speeds if they work on this laptop. To go back, delete the file and restart FanControl.</p>";
+
+        private const string HowToUseTheAutopilot = "<h3>Don't want to tune a curve?</h3><p>Let the <b>autopilot</b> do it. It learns how this laptop warms up and cools down, and picks the slowest fan speed that keeps it cool. " +
+            "In FanControl, create a Linear curve from 0 °C, 0% to 100 °C, 100%, choose <b>Dell Autopilot Balanced (fan %)</b> as its temperature source, and use that curve for the fan. " +
+            "Quiet lets the laptop get warmer, Cool keeps it cooler, and Ultra cools as hard as the fan can, noise or not.</p>";
 
         private const string Page = """
 <!DOCTYPE html>
@@ -215,10 +239,10 @@ namespace FanControl.DellWmiPlugin
 <title>Fan report: {{title}}</title>
 <style>
 :root { color-scheme: light dark; --page:#f6f6f5; --card:#fff; --ink:#191919; --soft:#5f5f5f; --rule:#e3e3e1; --accent:#1b64be;
-  --f1:#257de0; --f2:#f47230; --f3:#00b894; --f4:#f2a600;
+  --f1:#257de0; --f2:#f47230; --f3:#00b894; --f4:#f2a600; --f5:#ee7fac; --f6:#008a17; --f7:#6a4ce2; --f8:#ec4647;
   --s0:#ececea; --s1:#cce3fd; --s2:#84b9f3; --s3:#338ced; --s4:#1b64be; --s5:#0e3d7e; --on-light:#191919; --on-dark:#fff; }
 @media (prefers-color-scheme: dark) { :root { --page:#111; --card:#191919; --ink:#efefef; --soft:#a3a3a3; --rule:#2f2f2f; --accent:#6aabf1;
-  --f1:#338ced; --f2:#e76624; --f3:#00a888; --f4:#d28e05; --s0:#2a2a2a; } }
+  --f1:#338ced; --f2:#e76624; --f3:#00a888; --f4:#d28e05; --f5:#e24d8b; --f6:#0aac23; --f7:#9887ef; --f8:#eb6263; --s0:#2a2a2a; } }
 * { box-sizing:border-box; }
 body { margin:0; background:var(--page); color:var(--ink); font:16px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; }
 main { max-width:920px; margin:0 auto; padding:48px 20px 72px; }
@@ -241,14 +265,17 @@ tr:last-child td { border-bottom:0; }
 .legend { display:flex; gap:18px; font-size:14px; margin:12px 0 4px; }
 .legend i { display:inline-block; width:18px; height:0; border-top:2px solid; vertical-align:middle; margin-right:7px; }
 i.f1 { border-color:var(--f1); } i.f2 { border-color:var(--f2); } i.f3 { border-color:var(--f3); } i.f4 { border-color:var(--f4); }
+i.f5 { border-color:var(--f5); } i.f6 { border-color:var(--f6); } i.f7 { border-color:var(--f7); } i.f8 { border-color:var(--f8); }
 .plot { position:relative; min-width:640px; }
 svg { display:block; width:100%; height:auto; overflow:visible; }
 .grid, .step { stroke:var(--rule); stroke-width:1; fill:none; }
 .hair { stroke:var(--soft); stroke-width:1; visibility:hidden; }
 .line { fill:none; stroke-width:2; stroke-linejoin:round; stroke-linecap:round; }
 .line.f1 { stroke:var(--f1); } .line.f2 { stroke:var(--f2); } .line.f3 { stroke:var(--f3); } .line.f4 { stroke:var(--f4); }
+.line.f5 { stroke:var(--f5); } .line.f6 { stroke:var(--f6); } .line.f7 { stroke:var(--f7); } .line.f8 { stroke:var(--f8); }
 /* Fans often run at the same speed. Dashes let the line underneath show. */
-.line.f2, .line.f4 { stroke-dasharray:6 6; stroke-linecap:butt; } .legend .f2, .legend .f4, #tip .f2, #tip .f4 { border-top-style:dashed; }
+.line.f2, .line.f4, .line.f6, .line.f8 { stroke-dasharray:6 6; stroke-linecap:butt; }
+.legend .f2, .legend .f4, .legend .f6, .legend .f8, #tip .f2, #tip .f4, #tip .f6, #tip .f8 { border-top-style:dashed; }
 text { fill:var(--soft); font-size:12px; } text.name { fill:var(--ink); }
 #tip { position:absolute; top:44px; pointer-events:none; background:var(--card); border:1px solid var(--rule); border-radius:6px; padding:6px 10px; font-size:13px; white-space:nowrap; box-shadow:0 2px 8px #0002; }
 #tip b { font-weight:600; }
@@ -270,6 +297,8 @@ summary { cursor:pointer; }
 <h2>What your curve percentages do</h2>
 <p class="note">The fan runs at the nearest speed it has. Put flat parts of a curve at the "aim for" value, well inside a range, so small temperature changes don't switch speeds.</p>
 <div class="scroll">{{ranges}}</div>
+{{smooth}}
+{{autopilot}}
 </section>
 <section>
 <h2>What happened during the scan</h2>

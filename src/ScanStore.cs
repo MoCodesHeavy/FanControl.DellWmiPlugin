@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Text;
 
 namespace FanControl.DellWmiPlugin
@@ -17,12 +18,34 @@ namespace FanControl.DellWmiPlugin
             _folder = folder;
         }
 
-        public string ScanFile => Path.Combine(_folder, "DellWmi.scan.txt");
+        public string Folder => _folder;
+        /// <summary>True if the plugin has been able to reach the fans here at some time.</summary>
+        public bool WorkedBefore => File.Exists(ScanFile) || File.Exists(HeatFile) || WasTaken;
+        public const string ScanFileName = "DellWmi.scan.txt";
+        public string ScanFile => Path.Combine(_folder, ScanFileName);
         public string ReportFile => Path.Combine(_folder, "DellWmi.report.html");
         /// <summary>Exists only while a scan runs, and holds the step it is at.</summary>
         public string RunningFile => Path.Combine(_folder, "DellWmi.scan.running");
         /// <summary>Exists after a scan that never got to clean up. No scan starts by itself while it does.</summary>
         public string InterruptedFile => Path.Combine(_folder, "DellWmi.scan.interrupted");
+
+        /// <summary>Exists while the plugin has the fans, so that the next start knows if they were never given back.</summary>
+        public string TakenFile => Path.Combine(_folder, "DellWmi.fans.taken");
+        public bool WasTaken => File.Exists(TakenFile);
+
+        /// <summary>
+        /// A file put there by the user asks for smooth speeds. What it contains does not matter, and neither does its
+        /// ending: Windows hides that, so DellWmi.smooth.txt easily becomes DellWmi.smooth.txt.txt.
+        /// </summary>
+        public const string SmoothFileName = "DellWmi.smooth.txt";
+        public bool SmoothWanted
+        {
+            get
+            {
+                try { return Directory.EnumerateFiles(_folder).Any(f => Path.GetFileName(f).StartsWith("DellWmi.smooth", StringComparison.OrdinalIgnoreCase)); }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { return false; }
+            }
+        }
 
         /// <summary>The saved scan if it belongs to this laptop and BIOS version. Says why if it can't be used.</summary>
         public ScanResult Load(string model, string bios, out string problem)
@@ -54,6 +77,19 @@ namespace FanControl.DellWmiPlugin
         /// <summary>Notes the step about to be taken, on disk even if the machine freezes.</summary>
         public void Checkpoint(string step) => WriteThrough(RunningFile, step);
 
+        /// <summary>Notes that the fans were taken from the BIOS, or that it has them back. Never throws: it is only a precaution.</summary>
+        public void NoteTaken(bool taken)
+        {
+            try
+            {
+                if (taken)
+                    WriteThrough(TakenFile, "FanControl has the fans. If this file is still here while it is not running, it did not close properly.");
+                else
+                    File.Delete(TakenFile);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { }
+        }
+
         /// <summary>The scan is over and cleaned up.</summary>
         public void ClearCheckpoint() => File.Delete(RunningFile);
 
@@ -69,13 +105,31 @@ namespace FanControl.DellWmiPlugin
             try
             {
                 step = File.ReadAllText(RunningFile);
-                File.Move(RunningFile, InterruptedFile, true);
+                File.Delete(InterruptedFile);
+                File.Move(RunningFile, InterruptedFile);
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { }
             return step.Length > 0 ? step : "unknown step";
         }
 
         public bool WasInterrupted => File.Exists(InterruptedFile);
+
+        /// <summary>What the plugin has learned about how this laptop warms up and cools down.</summary>
+        public string HeatFile => Path.Combine(_folder, "DellWmi.heat.txt");
+
+        /// <summary>Null if there is nothing yet, or nothing readable: it can all be learned again.</summary>
+        public string LoadHeat()
+        {
+            try { return File.Exists(HeatFile) ? File.ReadAllText(HeatFile) : null; }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { return null; }
+        }
+
+        /// <summary>Never throws, as nothing depends on it.</summary>
+        public void SaveHeat(string text)
+        {
+            try { WriteThrough(HeatFile, text); }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { }
+        }
 
         private static void WriteThrough(string path, string text)
         {

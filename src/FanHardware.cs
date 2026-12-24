@@ -14,6 +14,16 @@ namespace FanControl.DellWmiPlugin
         public int TopStage = FanHardware.AssumedTopStage;
         public float? Rpm;
         public int? State;
+        /// <summary>How often the stage still has to be read at every poll; normally it is only looked at now and then.</summary>
+        public int Watched;
+        /// <summary>True if the BIOS leaves no doubt about the unit it counts in.</summary>
+        public bool SureOfUnit;
+        public int TooFast;
+        /// <summary>True if it has been seen turning.</summary>
+        public bool Turned;
+        public bool Stands => Rpm < FanHardware.SlowestRpm;
+        /// <summary>The stage it was last sent to, while the BIOS is not in charge.</summary>
+        public int? Sent;
 
         public int? Listed(int stage) => NominalRpm != null && stage < NominalRpm.Length ? NominalRpm[stage] : (int?)null;
     }
@@ -23,17 +33,48 @@ namespace FanControl.DellWmiPlugin
         public int Index;
         public string Label;
         public float? Value;
+        public bool Moving;
+        public int ReadAt;
+        /// <summary>The lowest of the last three readings, so that a single wrong one does nothing.</summary>
+        public float? Lasting { get; private set; }
+        /// <summary>The coolest it has ever been.</summary>
+        public float Coolest { get; private set; } = float.PositiveInfinity;
+        public float Warmest { get; private set; } = float.NegativeInfinity;
+        public int Readings { get; private set; }
+        private float? _before, _beforeThat;
+
+        public void Note(float? value)
+        {
+            Moving = value.HasValue && Value.HasValue && Math.Abs(value.Value - Value.Value) >= FanHardware.MovingTemp;
+            Lasting = value.HasValue && _before.HasValue && _beforeThat.HasValue ? Math.Min(value.Value, Math.Min(_before.Value, _beforeThat.Value)) : (float?)null;
+            _beforeThat = _before;
+            _before = Value = value;
+            Readings += value.HasValue ? 1 : 0;
+            if (value < Coolest)
+                Coolest = value.Value;
+            if (value > Warmest)
+                Warmest = value.Value;
+        }
     }
 
     /// <summary>Fans, temperature sensors and the BIOS control switch, on top of raw SMM calls.</summary>
     internal sealed class FanHardware
     {
         public const int AssumedTopStage = 2; // off / low / high, when the BIOS lists nothing better
-        private const int MaxFans = 4;
+        private const int LaptopFans = 4, MaxFans = 8; // towers have more, and skip numbers
         private const int MaxTemps = 10;
         private const int MaxStage = 6;
         private const int MaxGives = 9;
         private const int FastestRpm = 20000;
+        internal const int SlowestRpm = 200;         // no fan turns more slowly, but some sensors jitter around 0
+        private const int FastestInOldUnits = 10000; // the models that count in units of 30 RPM have no faster fans
+        private const int SureAfter = 3;             // readings in a row
+        private const int StateEvery = 5;            // polls
+        private const float WarmTemp = 65;           // °C
+        internal const float MovingTemp = 3;
+        // A sensor that has never been cool is broken or no thermometer, unless it moves and shows what a chip can survive.
+        private const float NeverCool = 90, Alive = 2, Impossible = 115;
+        private const int ProvenStuck = 20;          // readings without the slightest change
 
         private static readonly string[] TempLabels = { "CPU", "GPU", "SODIMM", "Other", "Ambient", "Other" };
 
@@ -41,6 +82,7 @@ namespace FanControl.DellWmiPlugin
         private enum Grip { None, Unsure, Full }
         private Grip _grip;
         private int _givesLeft; // only counts while unsure
+        private int _polls;
 
         public readonly BiosSwitch Switch;
         public readonly List<FanChannel> Fans = new List<FanChannel>();
@@ -55,20 +97,81 @@ namespace FanControl.DellWmiPlugin
             DetectTemps();
         }
 
-        /// <summary>Reads every fan and sensor once.</summary>
-        public void Poll()
+        /// <summary>
+        /// Reads the fans and sensors. As every call to the BIOS stops the whole processor for a moment, this normally
+        /// leaves out what can wait: cool sensors take turns, and the stages are only looked at now and then.
+        /// </summary>
+        /// <param name="slowly">On a BIOS that takes ages to answer, the fans take turns as well.</param>
+        public void Poll(bool everything = true, bool slowly = false)
         {
-            foreach (var t in Temps)
-                t.Value = ReadTemp(t.Index);
+            _polls++;
+            var turn = Temps.Where(t => !Urgent(t)).OrderBy(t => t.ReadAt).FirstOrDefault();
+            foreach (var t in Temps.Where(t => everything || Urgent(t) || t == turn).ToList())
+            {
+                t.Note(ReadTemp(t.Index));
+                t.ReadAt = _polls;
+            }
             foreach (var fan in Fans)
             {
+                if (slowly && !everything && Fans[_polls % Fans.Count] != fan)
+                    continue;
+                fan.Rpm = ReadRpm(fan);
+                fan.Turned |= fan.Rpm >= SlowestRpm;
+                if (!everything && fan.Watched == 0 && (_polls + fan.Index) % StateEvery != 0)
+                    continue;
                 uint v;
-                bool read = Call(DellSmm.GetFanSpeed, (uint)fan.Index, out v);
-                if (read && (v & 0xFFFF) * fan.Multiplier > FastestRpm)
-                    fan.Multiplier = 1; // no fan is that fast, so this is plain RPM even if the BIOS lists no speeds
-                fan.Rpm = read ? (v & 0xFFFF) * fan.Multiplier : (float?)null;
                 fan.State = Call(DellSmm.GetFanState, (uint)fan.Index, out v) ? (int)(v & 0xFF) : (int?)null;
+                fan.Watched = Math.Max(0, fan.Watched - 1);
             }
+        }
+
+        /// <summary>
+        /// Some BIOSes report a fan that isn't there. It never turns, although others do. Until the first one does, all count.
+        /// </summary>
+        public List<FanChannel> RealFans => Fans.Any(f => f.Turned) ? Fans.Where(f => f.Turned).ToList() : Fans;
+
+        /// <summary>Everything but the processor that can get too hot, as far as this laptop has sensors for it.</summary>
+        public IEnumerable<TempChannel> OtherParts => Temps.Where(t => t != CpuTemp && t.Lasting.HasValue && Believable(t));
+
+        /// <summary>True if something seems to be too hot, and only another reading can tell whether it really is.</summary>
+        public bool Alarming => Temps.Any(t => t != CpuTemp && t.Value >= FanController.EmergencyTemp && !(t.Lasting >= FanController.EmergencyTemp) && Believable(t));
+
+        private static bool Believable(TempChannel t) =>
+            t.Coolest < NeverCool || (t.Warmest <= Impossible && (t.Warmest - t.Coolest >= Alive || t.Readings < ProvenStuck));
+
+        /// <summary>The temperature of the hottest part; null if nothing can be read.</summary>
+        public float? Hottest => OtherParts.Select(t => t.Lasting).Concat(new[] { CpuTemp?.Value }).Max();
+
+        private bool Urgent(TempChannel t) => t == CpuTemp || t.Value >= WarmTemp || t.Moving;
+
+        /// <summary>For when the BIOS can't be reached: old readings would look like a laptop on which nothing changes.</summary>
+        public void Forget()
+        {
+            foreach (var t in Temps)
+                t.Note(null);
+            foreach (var fan in Fans)
+                fan.Rpm = fan.State = null;
+        }
+
+        private float? ReadRpm(FanChannel fan)
+        {
+            uint v;
+            if (!Call(DellSmm.GetFanSpeed, (uint)fan.Index, out v))
+                return null;
+            int rpm = (int)(v & 0xFFFF) * fan.Multiplier;
+            if (!fan.SureOfUnit)
+            {
+                fan.TooFast = rpm > FastestInOldUnits ? fan.TooFast + 1 : 0;
+                if (fan.TooFast >= SureAfter)
+                {
+                    fan.Multiplier = 1; // no fan is that fast, so this is plain RPM although the BIOS lists no speeds
+                    fan.SureOfUnit = true;
+                    rpm = (int)(v & 0xFFFF);
+                }
+                else if (fan.TooFast > 0)
+                    return null;
+            }
+            return rpm <= FastestRpm ? rpm : (float?)null;
         }
 
         /// <summary>Takes control of all fans away from the BIOS. Their speed is undefined until a stage is set.</summary>
@@ -109,7 +212,11 @@ namespace FanControl.DellWmiPlugin
                 {
                     uint v;
                     if (Call(Switch.On, 0, out v) || (_grip == Grip.Unsure && --_givesLeft == 0))
+                    {
                         _grip = Grip.None;
+                        foreach (var fan in Fans)
+                            fan.Sent = null;
+                    }
                 }
                 catch (Exception) { /* WMI trouble rather than a refusal, so it doesn't count */ }
             }
@@ -127,7 +234,20 @@ namespace FanControl.DellWmiPlugin
         {
             uint v;
             BeUnsure();
-            return Call(DellSmm.SetFanState, (uint)fan.Index | ((uint)stage << 8), out v);
+            if (!Call(DellSmm.SetFanState, (uint)fan.Index | ((uint)stage << 8), out v))
+                return false;
+            fan.Sent = stage;
+            return true;
+        }
+
+        /// <summary>Tells the BIOS everything again, for those that go back to their own ways after a few seconds.</summary>
+        public void Repeat()
+        {
+            uint v;
+            if (_grip != Grip.Full || !Call(Switch.Off, 0, out v))
+                return;
+            foreach (var fan in Fans.Where(f => f.Sent.HasValue))
+                Call(DellSmm.SetFanState, (uint)fan.Index | ((uint)fan.Sent.Value << 8), out v);
         }
 
         private bool Call(uint command, uint argument, out uint result)
@@ -140,6 +260,8 @@ namespace FanControl.DellWmiPlugin
         {
             for (int i = 0; i < MaxFans; i++)
             {
+                if (i == LaptopFans && Fans.Count < 2)
+                    return; // nothing with a single fan has a fifth one
                 uint v;
                 if (!Call(DellSmm.GetFanState, (uint)i, out v))
                     continue;
@@ -157,6 +279,7 @@ namespace FanControl.DellWmiPlugin
                 }
                 if (listed.Any(rpm => rpm > 1000))
                     fan.Multiplier = 1; // same auto-detect rule as the Linux driver
+                fan.SureOfUnit = listed.Any(rpm => rpm > 0);
                 if (listed.Count > AssumedTopStage)
                 {
                     fan.NominalRpm = listed.Select(rpm => rpm * fan.Multiplier).ToArray();
@@ -165,6 +288,8 @@ namespace FanControl.DellWmiPlugin
                 }
                 Fans.Add(fan);
             }
+            if (Fans.Count == MaxFans)
+                Fans.RemoveAll(f => f.Index >= LaptopFans); // this BIOS has an answer for any number
         }
 
         private void DetectTemps()

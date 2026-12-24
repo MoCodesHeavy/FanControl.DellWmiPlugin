@@ -9,9 +9,10 @@ namespace FanControl.DellWmiPlugin.Tests
 {
     public class ScanTextTests
     {
-        internal static ScanResult Scan(SimLaptop sim, string model = "Inspiron 13 5320")
+        internal static ScanResult Scan(SimLaptop sim, string model = "Inspiron 13 5320") => Scan(new ScanRig(sim).Finish(), model);
+
+        internal static ScanResult Scan(ScanResult scan, string model = "Inspiron 13 5320")
         {
-            var scan = new ScanRig(sim).Finish();
             scan.Model = model;
             scan.Bios = "1.35.0";
             scan.Plugin = "1.1.0";
@@ -110,7 +111,7 @@ namespace FanControl.DellWmiPlugin.Tests
 
     public sealed class ScanStoreTests : IDisposable
     {
-        private readonly string _folder = Directory.CreateTempSubdirectory("dellwmi").FullName;
+        private readonly string _folder = TempFolder.New();
         private ScanStore Store => new ScanStore(_folder);
         public void Dispose() => Directory.Delete(_folder, true);
 

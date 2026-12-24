@@ -22,7 +22,8 @@ The plugin should find out for itself, on any Dell laptop, and leave a report go
 - Writing SMBIOS tokens. There is no known way back to automatic control.
 - Guessing undocumented SMM commands. The second command pair (34A3/35A3) is used only on models where the
   Linux driver lists it.
-- Toggling quickly between two stages to fake a speed. It is audible and hammers the BIOS.
+- Toggling quickly between two stages to fake a speed. It is audible and hammers the BIOS. (Reconsidered since:
+  real fans are slow enough for gentle switching. See [smooth speeds](2026-12-23-smooth-speeds-design.md).)
 
 ## The scan
 

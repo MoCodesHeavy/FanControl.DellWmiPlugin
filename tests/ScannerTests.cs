@@ -14,11 +14,11 @@ namespace FanControl.DellWmiPlugin.Tests
         public readonly List<string> Checkpoints = new List<string>();
         public readonly List<string> Log = new List<string>();
 
-        public ScanRig(SimLaptop sim)
+        public ScanRig(SimLaptop sim, bool smooth = false)
         {
             Sim = sim;
             Hw = new FanHardware(sim, sim.Switch);
-            Scanner = new FanScanner(Hw, () => true, Checkpoints.Add, Log.Add);
+            Scanner = new FanScanner(Hw, () => true, Checkpoints.Add, Log.Add, smooth);
         }
 
         public ScanState Tick(double seconds = 1)
@@ -28,7 +28,7 @@ namespace FanControl.DellWmiPlugin.Tests
             return Scanner.Tick(Sim.Time);
         }
 
-        public ScanRig RunUntil(Func<bool> done, int limit = 400)
+        public ScanRig RunUntil(Func<bool> done, int limit = 600)
         {
             for (int i = 0; i < limit && !done(); i++)
                 Tick();
@@ -76,6 +76,9 @@ namespace FanControl.DellWmiPlugin.Tests
             yield return Row("Five stages", "0 1500 2500 3500 4500 5500", new SimLaptop { Listed = new[] { 0, 1500, 2500, 3500, 4500, 5500 } });
             yield return Row("Four fans", "0 2500 4900 6600", new SimLaptop(4));
             yield return Row("Fans off when the scan starts", "0 2500 4900 6600", new SimLaptop { BiosTarget = t => 0 });
+            yield return Row("BIOS takes over again after 5 seconds", "0 2500 4900 6600", new SimLaptop { StealAfter = 5 });
+            yield return Row("BIOS takes over again and hides it", "0 2500 4900 6600", new SimLaptop { StealAfter = 5, HidesTheft = true });
+            yield return Row("Tower: five fans, with gaps in the numbers", "0 2500 4900 6600", new SimLaptop(5) { Numbers = new[] { 0, 2, 3, 5, 6 } });
             yield return Row("Alternate command pair", "0 2500 4900 6600", new SimLaptop { Switch = BiosSwitch.Alternate });
         }
 
@@ -86,7 +89,7 @@ namespace FanControl.DellWmiPlugin.Tests
             var result = new ScanRig(sim).Finish();
             Assert.True(result.SwitchAccepted);
             Assert.All(result.Fans, fan => Assert.Equal(name + ": " + levels, name + ": " + Levels(fan)));
-            Assert.InRange(result.Trace.Last().Second, 20, 180);
+            Assert.InRange(result.Trace.Last().Second, 20, sim.StealAfter.HasValue || levels == "none" ? 300 : 180);
         }
 
         [Theory]

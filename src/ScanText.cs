@@ -14,6 +14,7 @@ namespace FanControl.DellWmiPlugin
     internal static class ScanText
     {
         private const string Header = "Dell WMI fan scan, format 1";
+        private const string RepeatsLine = "stages: repeated every 2 s, because the BIOS takes its fans back";
         private const int MaxRpm = 20000;
         private const int MaxStage = 6;
 
@@ -29,6 +30,12 @@ namespace FanControl.DellWmiPlugin
             line("plugin: " + OneLine(scan.Plugin));
             line("date: " + OneLine(scan.Date));
             line("bios switch: " + scan.Switch + (scan.SwitchAccepted ? " accepted" : " rejected"));
+            if (scan.CallMilliseconds.HasValue)
+                line("bios calls: " + scan.CallMilliseconds.Value.ToString(Inv) + " ms");
+            if (scan.SmoothTested)
+                line("smooth speeds: tested");
+            if (scan.Repeats)
+                line(RepeatsLine);
 
             foreach (var fan in scan.Fans)
             {
@@ -47,6 +54,9 @@ namespace FanControl.DellWmiPlugin
                 foreach (var b in fan.Holds)
                     line("  between " + b.Low.ToString(Inv) + " and " + b.High.ToString(Inv) + " after " + b.BiosSeconds.ToString(Inv) + " s of BIOS control: aimed " + Rpm(b.Aimed) + ", got " + Rpm(b.Held) +
                         " -> " + DescribeBetween(b.Judge(fan)));
+                foreach (var g in fan.Glides)
+                    line("  glide between " + g.Low.ToString(Inv) + " and " + g.High.ToString(Inv) + ": aimed " + Rpm(g.Aimed) + ", average " + Rpm(g.Average) + ", from " + Rpm(g.Lowest) + " to " + Rpm(g.Highest) +
+                        ", lag " + (g.Motion != null ? Math.Round(g.Motion.Lag).ToString(Inv) : "?") + ", up " + Rpm(g.Motion?.Up) + ", down " + Rpm(g.Motion?.Down) + " -> " + DescribeGlide(g));
             }
 
             if (trace && scan.Trace.Count > 0)
@@ -86,6 +96,8 @@ namespace FanControl.DellWmiPlugin
             }
         }
 
+        public static string DescribeGlide(GlideScan glide) => glide.Works ? "works" : glide.Followed ? "too uneven" : "does not follow";
+
         /// <summary>Reads a scan back. Throws <see cref="FormatException"/> on anything out of the ordinary.</summary>
         public static ScanResult Parse(string text)
         {
@@ -104,7 +116,7 @@ namespace FanControl.DellWmiPlugin
                     trace = true;
                 else if (trace && (m = Regex.Match(line, @"^\[(.+)\]$")).Success)
                     step = m.Groups[1].Value;
-                else if (trace && (m = Regex.Match(line, @"^(\d{1,4}):((?: (?:\d{1,5}|\?)){1,4})$")).Success)
+                else if (trace && (m = Regex.Match(line, @"^(\d{1,4}):((?: (?:\d{1,5}|\?)){1,8})$")).Success)
                 {
                     scan.Trace.Add(new TracePoint
                     {
@@ -127,7 +139,13 @@ namespace FanControl.DellWmiPlugin
                     scan.Switch = m.Groups[1].Value;
                     scan.SwitchAccepted = m.Groups[2].Value == "accepted";
                 }
-                else if ((m = Regex.Match(line, @"^fan ([1-4])$")).Success && scan.Fans.All(f => f.Number != Int(m.Groups[1])))
+                else if ((m = Regex.Match(line, @"^bios calls: (\d{1,5}) ms$")).Success)
+                    scan.CallMilliseconds = Int(m.Groups[1]);
+                else if (line == "smooth speeds: tested")
+                    scan.SmoothTested = true;
+                else if (line == RepeatsLine)
+                    scan.Repeats = true;
+                else if ((m = Regex.Match(line, @"^fan ([1-8])$")).Success && scan.Fans.All(f => f.Number != Int(m.Groups[1])))
                     scan.Fans.Add(fan = new FanScan { Number = Int(m.Groups[1]) });
                 else if (fan != null && (m = Regex.Match(line, @"^bios control: (\S+)$")).Success)
                     fan.BiosRpm = OptionalRpm(m.Groups[1].Value);
@@ -156,11 +174,29 @@ namespace FanControl.DellWmiPlugin
                         Held = OptionalRpm(m.Groups[5].Value),
                     });
                 }
+                else if (fan != null && scan.SmoothTested && (m = Regex.Match(line, @"^glide between (\d) and (\d): aimed (\d{1,5}), average (\S+), from (\S+) to (\S+), lag (\d|\?), up (\S+), down (\S+) ->")).Success
+                    && Int(m.Groups[1]) < Int(m.Groups[2]) && fan.Stage(Int(m.Groups[2]))?.Measured != null && fan.Stage(Int(m.Groups[1]))?.Measured != null)
+                {
+                    int? lag = OptionalRpm(m.Groups[7].Value), up = OptionalRpm(m.Groups[8].Value), down = OptionalRpm(m.Groups[9].Value);
+                    fan.Glides.Add(new GlideScan
+                    {
+                        Low = Int(m.Groups[1]),
+                        High = Int(m.Groups[2]),
+                        Aimed = OptionalRpm(m.Groups[3].Value).Value,
+                        Average = OptionalRpm(m.Groups[4].Value),
+                        Lowest = OptionalRpm(m.Groups[5].Value),
+                        Highest = OptionalRpm(m.Groups[6].Value),
+                        Motion = lag.HasValue && lag <= 6 && up > 0 && down > 0 ? new FanMotion { Lag = lag.Value, Up = up.Value, Down = down.Value } : null,
+                    });
+                }
                 else
                     throw new FormatException("can't read the line \"" + line + "\"");
             }
             if (scan.Fans.Count == 0)
                 throw new FormatException("no fans in it");
+            // The scan stops looking for held speeds once gliding works, and the two would fight over the BIOS switch.
+            if (scan.Fans.Any(f => f.SmoothGaps().Any()) && scan.Fans.Any(f => f.Holds.Count > 0))
+                throw new FormatException("it has both smooth and held speeds");
             return scan;
         }
 

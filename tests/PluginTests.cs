@@ -31,7 +31,7 @@ namespace FanControl.DellWmiPlugin.Tests
             public List<IPluginSensor> TempSensors { get; } = new List<IPluginSensor>();
         }
 
-        private readonly string _folder = Directory.CreateTempSubdirectory("dellwmi").FullName;
+        private readonly string _folder = TempFolder.New();
         private readonly Host _host = new Host();
         private SimLaptop _sim = new SimLaptop();
         private DellWmiPlugin _plugin;
@@ -49,7 +49,7 @@ namespace FanControl.DellWmiPlugin.Tests
         private void Start(string bios = "1.35.0", string folder = null)
         {
             _host.ControlSensors.Clear();
-            _plugin = new DellWmiPlugin(_host, _host, () => _sim, () => new Machine(_model, bios), folder ?? _folder, () => _sim.Time);
+            _plugin = new DellWmiPlugin(_host, _host, new Surroundings { OpenBios = () => _sim, Identify = () => new Machine(_model, bios), Folder = folder ?? _folder, Clock = () => _sim.Time, Wait = s => { } });
             _plugin.Initialize();
             _plugin.Load(_host);
         }
@@ -72,13 +72,45 @@ namespace FanControl.DellWmiPlugin.Tests
         private void RunIntoScan() => Run(200, () => _sim.Writes.Contains("fan0=2"));
 
         [Fact]
+        public void Fans_left_behind_are_given_back_even_if_the_next_start_fails()
+        {
+            Start();
+            RunUntilScanned();
+            _host.ControlSensors.First().Set(0);
+            Run(20); // and FanControl is killed here, with the fans off
+            Assert.False(_sim.BiosInControl);
+            _sim.BeforeCall = (eax, ebx) => throw new InvalidOperationException("WMI is not there yet");
+            Start();
+            Assert.Empty(_host.ControlSensors);
+            Run(60);
+            Assert.False(_sim.BiosInControl);
+            _sim.BeforeCall = null;
+            Run(10);
+            Assert.True(_sim.BiosInControl);
+            int calls = _sim.Calls;
+            Run(300);
+            Assert.Equal(calls, _sim.Calls); // done
+        }
+
+        [Fact]
+        public void Report_says_how_long_the_bios_takes_to_answer()
+        {
+            _sim.CallSeconds = 0.018;
+            Start();
+            RunUntilScanned();
+            string text = File.ReadAllText(Path.Combine(_folder, "DellWmi.scan.txt"));
+            Assert.Contains("\nbios calls: 18 ms\n", text);
+            Assert.Equal(text, ScanText.Write(ScanText.Parse(text)));
+        }
+
+        [Fact]
         public void First_start_scans_reports_and_drives_by_the_result()
         {
             Start();
             RunUntilScanned();
             Assert.Equal(new[] { "DellWmi.report.html", "DellWmi.scan.txt" }, Files());
             Run(2); // carries on although the dialog is never closed
-            Assert.True(_host.Shown.Wait(5000));
+            Assert.True(_host.Shown.Wait(Patience.Limit));
             Assert.Contains("Fan 1: off below 19%, 2500 RPM to 56%, 4900 RPM to 87%, 6600 RPM above", _host.Dialogs.Single());
 
             _host.ControlSensors[0].Set(100);
@@ -98,7 +130,7 @@ namespace FanControl.DellWmiPlugin.Tests
             _sim = new SimLaptop();
             Start();
             Run(300);
-            Assert.Empty(_sim.Writes);
+            Assert.Equal(new[] { "give" }, _sim.Writes); // the one of every start
             _host.ControlSensors[0].Set(100);
             Run(20);
             Assert.Equal(6600, _sim.Rpm(0), 1.0);
@@ -158,13 +190,13 @@ namespace FanControl.DellWmiPlugin.Tests
             Run(300);
             Assert.Equal(new[] { "give" }, crashed.Writes);
             Assert.Equal(new[] { "DellWmi.scan.interrupted" }, Files());
-            Assert.True(_host.Shown.Wait(5000));
+            Assert.True(_host.Shown.Wait(Patience.Limit));
             Assert.Contains("\"Stage 2\"", _host.Dialogs.Single());
 
             _plugin.Close();
             Start();
             Run(300);
-            Assert.Equal(new[] { "give" }, crashed.Writes);
+            Assert.Equal(new[] { "give", "give" }, crashed.Writes); // one per start
             Assert.Single(_host.Dialogs); // said once, not at every start
 
             _plugin.Close();
@@ -218,6 +250,173 @@ namespace FanControl.DellWmiPlugin.Tests
             Start();
             RunUntilScanned();
             Assert.Contains(_host.Lines, l => l.Contains("Ignoring the saved fan scan"));
+        }
+
+        // ---- smooth speeds -------------------------------------------------------
+
+        private string SmoothFile => Path.Combine(_folder, "DellWmi.smooth.txt");
+        private string Saved => File.ReadAllText(Path.Combine(_folder, "DellWmi.scan.txt"));
+        private static SimLaptop Real() => new SimLaptop().Sluggish();
+
+        [Fact]
+        public void Asking_for_smooth_speeds_scans_once_more_and_then_uses_them()
+        {
+            _sim = Real();
+            Start();
+            Run(600, () => File.Exists(Path.Combine(_folder, "DellWmi.scan.txt")));
+            _plugin.Close();
+
+            File.WriteAllText(SmoothFile, "");
+            _sim = Real();
+            Start();
+            SetAll(100);
+            Run(1);
+            Assert.Contains("fan0=3", _sim.Writes); // the old scan does its job until the new one is there
+            foreach (var c in _host.ControlSensors)
+                c.Reset();
+            Run(900, () => Saved.Contains("smooth speeds: tested"));
+            Assert.Contains(_host.Lines, l => l.Contains("smoothly up to"));
+            SetAll(55);
+            Run(60);
+            Assert.InRange(_sim.Rpm(0), 3400, 3860);
+
+            _plugin.Close();
+            _sim = Real();
+            Start();
+            Run(300);
+            Assert.Equal(new[] { "give" }, _sim.Writes); // the one of every start // not scanned a third time
+        }
+
+        [Fact]
+        public void Taking_the_smooth_file_away_goes_back_to_stages_without_a_scan()
+        {
+            File.WriteAllText(SmoothFile, "");
+            _sim = Real();
+            Start();
+            Run(900, () => File.Exists(Path.Combine(_folder, "DellWmi.scan.txt")));
+            _plugin.Close();
+            File.Delete(SmoothFile);
+            _sim = Real();
+            Start();
+            SetAll(50);
+            Run(300);
+            Assert.Equal(new[] { "take", "fan0=1", "fan1=1" }, _sim.Writes);
+        }
+
+        [Fact]
+        public void Laptop_on_which_smooth_speeds_do_not_work_is_told_so_and_not_scanned_again()
+        {
+            File.WriteAllText(SmoothFile, "");
+            Start(); // fans too quick for it
+            Run(900, () => File.Exists(Path.Combine(_folder, "DellWmi.scan.txt")));
+            Assert.Contains(_host.Lines, l => l.Contains("Smooth speeds do not work on this laptop"));
+            _plugin.Close();
+            _sim = new SimLaptop();
+            Start();
+            Run(300);
+            Assert.Equal(new[] { "give" }, _sim.Writes); // the one of every start
+        }
+
+        [Theory]
+        [InlineData("DellWmi.smooth")]
+        [InlineData("DellWmi.smooth.txt")]
+        [InlineData("DellWmi.smooth.txt.txt")] // Windows hides the ending, so this happens easily
+        [InlineData("dellwmi.Smooth.TXT")]
+        public void Smooth_file_is_found_under_the_names_people_end_up_with(string name)
+        {
+            File.WriteAllText(Path.Combine(_folder, name), "");
+            _sim = Real();
+            Start();
+            Run(900, () => File.Exists(Path.Combine(_folder, "DellWmi.scan.txt")));
+            Assert.Contains("smooth speeds: tested", Saved);
+        }
+
+        // ---- laptops the plugin can do nothing for -------------------------------
+
+        [Fact]
+        public void Laptop_without_the_interface_is_told_so_in_plain_words()
+        {
+            _plugin = new DellWmiPlugin(_host, _host, new Surroundings { OpenBios = () => throw new NotSupportedException("Invalid namespace"), Identify = () => new Machine(_model, "1"), Folder = _folder, Clock = () => _sim.Time, Wait = s => { } });
+            _plugin.Initialize();
+            _plugin.Load(_host);
+            Run(3);
+            Assert.True(_host.Shown.Wait(Patience.Limit));
+            Assert.Contains("does not have the Dell interface", _host.Dialogs.Single());
+            Assert.Contains(_host.Lines, l => l.Contains("Invalid namespace"));
+            Assert.Empty(_host.ControlSensors);
+            Assert.Empty(Files());
+        }
+
+        [Fact]
+        public void Missing_administrator_rights_are_named_as_the_reason()
+        {
+            _plugin = new DellWmiPlugin(_host, _host, new Surroundings { OpenBios = () => throw new UnauthorizedAccessException("Access denied"), Identify = () => new Machine(_model, "1"), Folder = _folder, Clock = () => _sim.Time, Wait = s => { } });
+            _plugin.Initialize();
+            Run(3);
+            Assert.True(_host.Shown.Wait(Patience.Limit));
+            Assert.Contains("as administrator", _host.Dialogs.Single());
+        }
+
+        [Fact]
+        public void Bios_that_reports_no_fans_is_not_scanned()
+        {
+            _sim = new SimLaptop(0);
+            Start();
+            Run(300);
+            Assert.Empty(_sim.Writes);
+            Assert.Empty(Files());
+            Assert.Contains(_host.Lines, l => l.Contains("reports no fans"));
+            Assert.Empty(_host.Dialogs); // it would come up at every start, also for those who only want the temperatures
+        }
+
+        // ---- crashes while a curve is in charge ----------------------------------
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(38)]
+        public void Fans_left_behind_by_a_killed_fancontrol_are_given_back_at_the_next_start(float percent)
+        {
+            SkipScan();
+            Start();
+            SetAll(percent);
+            Run(20); // and FanControl is killed here, perhaps with the fans off
+            Assert.False(_sim.BiosInControl);
+            _plugin = null;
+
+            Start(); // without a curve this time
+            Run(3);
+            Assert.True(_sim.BiosInControl);
+            Assert.Contains(_host.Lines, l => l.Contains("did not close properly"));
+            int gives = _sim.Writes.Count(w => w == "give");
+            _plugin.Close();
+            Start();
+            Run(30);
+            Assert.Equal(gives + 1, _sim.Writes.Count(w => w == "give")); // the one of every start
+        }
+
+        [Fact]
+        public void Closing_properly_leaves_no_trace()
+        {
+            SkipScan();
+            Start();
+            SetAll(74);
+            Run(5);
+            Assert.Contains("DellWmi.fans.taken", Files());
+            _plugin.Close();
+            Assert.Equal(new[] { "DellWmi.scan.interrupted" }, Files());
+        }
+
+        [Fact]
+        public void Giving_up_the_controls_clears_the_note()
+        {
+            SkipScan();
+            Start();
+            SetAll(74);
+            Run(5);
+            foreach (var c in _host.ControlSensors)
+                c.Reset();
+            Run(2);
+            Assert.Equal(new[] { "DellWmi.scan.interrupted" }, Files());
         }
 
         // ---- the BIOS or WMI misbehaving ------------------------------------------
@@ -399,7 +598,7 @@ namespace FanControl.DellWmiPlugin.Tests
         }
 
         [Fact]
-        public void Refused_switch_is_repeated_like_in_v1()
+        public void Refused_switch_is_repeated_but_less_and_less_often()
         {
             SkipScan();
             int takes = 0;
@@ -416,7 +615,7 @@ namespace FanControl.DellWmiPlugin.Tests
             _host.Lines.Clear();
             SetAll(100);
             Run(50);
-            Assert.InRange(_sim.Writes.Count(w => w == "fan0=2"), 50, 60); // some BIOSes may listen to the stage alone
+            Assert.InRange(_sim.Writes.Count(w => w == "fan0=2"), 8, 20); // some BIOSes may listen to the stage alone
             Assert.InRange(_host.Lines.Count, 0, 1);
         }
 
@@ -468,7 +667,7 @@ namespace FanControl.DellWmiPlugin.Tests
             Start();
             Assert.DoesNotContain(_host.Lines, l => l.Contains("Ignoring"));
             Run(200);
-            Assert.Empty(_sim.Writes);
+            Assert.Equal(new[] { "give" }, _sim.Writes);
         }
 
         [Fact]
@@ -477,7 +676,7 @@ namespace FanControl.DellWmiPlugin.Tests
             Start();
             Assert.Equal(new[] { "DellWmi/Control1", "DellWmi/Control2" }, _host.ControlSensors.Select(s => s.Id));
             Assert.Equal(new[] { "DellWmi/Fan1", "DellWmi/Fan2" }, _host.FanSensors.Select(s => s.Id));
-            Assert.Equal(new[] { "DellWmi/Temp1", "DellWmi/Temp2" }, _host.TempSensors.Select(s => s.Id));
+            Assert.Equal(new[] { "DellWmi/Temp1", "DellWmi/Temp2", "DellWmi/AutopilotQuiet", "DellWmi/AutopilotBalanced", "DellWmi/AutopilotCool", "DellWmi/AutopilotUltra" }, _host.TempSensors.Select(s => s.Id));
             Assert.Equal("Dell CPU 1", _host.TempSensors[0].Name);
         }
     }
@@ -490,6 +689,27 @@ namespace FanControl.DellWmiPlugin.Tests
             string html = ReportHtml.Write(ScanTextTests.Scan(new SimLaptop(), "</script><script>alert(1)</script>\"' onclick=x"));
             Assert.DoesNotContain("<script>alert", html);
             Assert.DoesNotContain("{{", html);
+        }
+
+        [Fact]
+        public void Report_explains_smooth_speeds()
+        {
+            string html = ReportHtml.Write(ScanTextTests.Scan(new ScanRig(new SimLaptop(1) { Listed = new[] { 0, 2400, 4000 } }.Sluggish(), smooth: true).Finish()));
+            Assert.Contains("Your fan has 2 speeds, and runs smoothly at nearly any speed in between.", html);
+            Assert.Contains("Follows the curve", html);
+            Assert.Contains(">Glide</text>", html);
+            Assert.DoesNotContain("{{", html);
+            string link = html.Substring(html.IndexOf("https://github.com/"));
+            Assert.InRange(link.IndexOf((char)34), 100, 7600);
+
+            Assert.DoesNotContain("DellWmi.smooth.txt", html); // has it already
+
+            html = ReportHtml.Write(ScanTextTests.Scan(new ScanRig(new SimLaptop(), smooth: true).Finish()));
+            Assert.Contains("too unevenly", html);
+            Assert.DoesNotContain("DellWmi.smooth.txt", html); // was tried, does not work here
+
+            html = ReportHtml.Write(ScanTextTests.Scan(new ScanRig(new SimLaptop()).Finish()));
+            Assert.Contains("DellWmi.smooth.txt", html);
         }
 
         [Theory]

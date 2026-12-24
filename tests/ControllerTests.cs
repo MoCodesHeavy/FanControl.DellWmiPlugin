@@ -7,20 +7,22 @@ namespace FanControl.DellWmiPlugin.Tests
 {
     public class ControllerTests
     {
-        private sealed class Rig
+        internal sealed class Rig
         {
             public readonly SimLaptop Sim;
             public readonly FanHardware Hw;
             public readonly FanController Control;
             public readonly List<string> Log = new List<string>();
+            /// <summary>Reads as little as the plugin does in everyday use.</summary>
+            public bool Light;
 
-            public Rig(SimLaptop sim, bool scan = true)
+            public Rig(SimLaptop sim, bool scan = true, bool smooth = false)
             {
                 Sim = sim;
                 ScanResult result = null;
                 if (scan)
                 {
-                    result = new ScanRig(sim).Finish();
+                    result = new ScanRig(sim, smooth).Finish();
                     sim.Writes.Clear();
                 }
                 Hw = new FanHardware(sim, sim.Switch);
@@ -39,7 +41,7 @@ namespace FanControl.DellWmiPlugin.Tests
                 for (int i = 0; i < seconds; i++)
                 {
                     Sim.Step(1);
-                    Hw.Poll();
+                    Hw.Poll(!Light);
                     Control.Tick(Sim.Time);
                     each?.Invoke();
                 }
