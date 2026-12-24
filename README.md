@@ -42,7 +42,9 @@ Get-CimClass -Namespace root\dcim\sysman\diagnostics -ClassName LegacyDiags | Se
 
 ## Install
 
-1. Download `FanControl.DellWmiPlugin.zip` from the [Releases](../../releases) page.
+> **The newest version is still a test version:** [v1.4.0 beta 2](../../releases/tag/v1.4.0-beta.2). This page describes that one. The latest full release, [v1.1.0](../../releases/tag/v1.1.0), can control and scan the fans, but it has no smooth speeds, autopilot, cooling check or guard. It comes as a single DLL instead of a zip, so there you only copy that file.
+
+1. Download `FanControl.DellWmiPlugin.zip` from the [test version](../../releases/tag/v1.4.0-beta.2).
 2. Close FanControl: right-click its icon next to the clock and choose Exit. Don't end it in Task Manager.
 3. Create the folder `C:\Program Files (x86)\FanControl\Plugins\DellWmi` and copy both files from the zip into it: `FanControl.DellWmiPlugin.dll` is the plugin, `DellWmi.Guard.exe` is [the guard](#the-guard). The plugin also works without the guard.
 4. Move the built-in `Plugins\DellPlugin` folder out of `Plugins`. On laptops it doesn't support it only produces errors, and on the others two plugins would fight over the same fans.
