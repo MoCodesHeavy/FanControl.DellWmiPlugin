@@ -43,7 +43,7 @@ namespace FanControl.DellWmiPlugin.Dashboard
         {
             switch (pick)
             {
-                case Pick.Quiet: return "Least noise. Lets the processor reach about 80 °C, and the fan is often off.";
+                case Pick.Quiet: return "Least noise. Up to about 80 °C, and the fan is often off.";
                 case Pick.Balanced: return "For most people. Keeps the processor below about 70 °C.";
                 case Pick.Cool: return "Keeps the processor below about 60 °C. The fan runs most of the time.";
                 case Pick.Ultra: return "As cool as the fan can keep it. Loud, and the fan never stops.";

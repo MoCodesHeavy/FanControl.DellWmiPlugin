@@ -401,6 +401,39 @@ namespace FanControl.DellWmiPlugin.Tests
             }
         }
 
+        [Fact]
+        public void Look_ahead_waits_until_it_has_proved_right_since_the_start()
+        {
+            using (var d = Watched(out var screen))
+            {
+                Func<int, double> day = i => i / 150 % 2 == 0 ? 24 : 6;
+                d.Run(1500, day, () => 50);
+                Assert.Equal(4, screen.Last.Ahead.Count);
+                d.Close();
+                d.Start();
+                int from = screen.Lines.Count;
+                d.Run(300, day, () => 50);
+                var since = screen.Lines.Skip(from).Select(Status.Parse).ToList();
+                Assert.All(since.Take(60), s => Assert.Empty(s.Ahead)); // where the heat sits in there is only a guess at first
+                Assert.All(since.Skip(180), s => Assert.Equal(4, s.Ahead.Count));
+            }
+        }
+
+        [Fact]
+        public void One_fan_is_not_called_fans()
+        {
+            using (var one = Watched(out var screen))
+            using (var two = Watched(out var other, new Desk(new SimLaptop(2)).NoScan()))
+                foreach (var x in new[] { new { D = one, S = screen, Many = false }, new { D = two, S = other, Many = true } })
+                {
+                    x.D.Run(30, Idle);
+                    Assert.Equal(x.Many, x.S.Last.Why.Contains("fans"));
+                    x.S.Clicks.Enqueue("brief Full 600");
+                    x.D.Run(30, Idle, () => 0);
+                    Assert.Equal(x.Many ? "The fans run at full speed because you asked for it." : "The fan runs at full speed because you asked for it.", x.S.Last.Why);
+                }
+        }
+
         // ---- the process -------------------------------------------------------------
 
         [Fact]

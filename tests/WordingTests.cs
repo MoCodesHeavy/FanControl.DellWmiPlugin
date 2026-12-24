@@ -40,7 +40,7 @@ namespace FanControl.DellWmiPlugin.Tests
             Assert.Equal("The curve you set in FanControl decides. It follows Ultra.", Wording.About(Pick.Curve, Pick.Ultra));
             Assert.Contains("70 °C", Wording.About(Pick.Balanced, Pick.Ultra));
             foreach (var p in new[] { Pick.Quiet, Pick.Balanced, Pick.Cool, Pick.Ultra })
-                Assert.InRange(Wording.About(p, null).Length, 20, 90);
+                Assert.InRange(Wording.About(p, null).Length, 20, 70); // one line
         }
 
         [Fact]

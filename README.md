@@ -75,7 +75,7 @@ If FanControl reports missing `Dell/...` sensors afterwards, those entries belon
 
 The dashboard starts together with FanControl and shows the processor's temperature as a number next to the clock. Click that number to open it. Windows 11 may keep it behind the small arrow there. You can drag it out.
 
-It shows what the laptop is doing, how warm the processor will be in 20 seconds, and in one sentence why the fan runs the way it does. It needs a few minutes of use before it can look ahead, and laptops that don't report their power never get that part.
+It shows what the laptop is doing, how warm the processor will be in 20 seconds, and in one sentence why the fan runs the way it does. It needs some minutes of use before it can look ahead, later a minute or two after each start, and laptops that don't report their power never get that part.
 
 **Who sets the fan speed** is up to you:
 
@@ -86,7 +86,7 @@ It shows what the laptop is doing, how warm the processor will be in 20 seconds,
 
 The fan's control has to be switched on in FanControl. If you switch it off there, the BIOS has the fan, whatever you picked here. The [emergency override](#safety) also counts more than any mode.
 
-> **This is new and has only been tried with a simulated laptop so far.** If something looks wrong, please open an issue with a screenshot.
+> **This is new and has only run for a short time on one real laptop so far,** a Latitude 5540. If something looks wrong, please open an issue with a screenshot.
 
 **If you don't want it:** close FanControl and delete `DellWmi.Dashboard.exe`. Your curves then decide again.
 

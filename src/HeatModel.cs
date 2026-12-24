@@ -38,6 +38,7 @@ namespace FanControl.DellWmiPlugin
         private const int CheckAhead = 30, CheckEvery = 5;
         private const int TrustedChecks = 20;
         private const float TrustedError = 2.5f;
+        private const double Unproven = 10, ProvenError = 3; // °C
 
         private double[] _mean = Typical.Select(Pack).ToArray();
         private double[,] _doubt = Diagonal(Doubt);
@@ -51,12 +52,18 @@ namespace FanControl.DellWmiPlugin
         private readonly List<Check> _checks = new List<Check>();
         private double _sinceCheck;
         private double _error = 5;
+        private double _lately = Unproven;
         private int _checked;
 
         /// <summary>How far its forecasts for half a minute ahead were off lately, in °C.</summary>
         public float Error => (float)_error;
         public int Lessons { get; private set; }
         public bool Trusted => _checked >= TrustedChecks && _error <= TrustedError;
+        /// <summary>
+        /// True once its forecasts have come true since the start or the last sleep, which takes a minute or two. Before that,
+        /// it can only guess how warm the heatsink is, and may promise cooling that does not come.
+        /// </summary>
+        public bool Proven => Trusted && _lately <= ProvenError;
         public HeatState? Now => _now;
         /// <summary>Temperature of the air it cools with. It works this out; there is no sensor for it.</summary>
         public float Surroundings => (float)Value(Around);
@@ -114,6 +121,7 @@ namespace FanControl.DellWmiPlugin
             _now = _start;
             _lesson.Clear();
             _checks.Clear();
+            _lately = Unproven;
         }
 
         /// <summary>Lets earlier states run on with the power and air that really came, and compares them with what happened.</summary>
@@ -126,7 +134,9 @@ namespace FanControl.DellWmiPlugin
             }
             while (_checks.Count > 0 && _checks[0].Age >= CheckAhead)
             {
-                _error += 0.05 * (Math.Abs(_checks[0].State.Temp - temp) - _error);
+                double off = Math.Abs(_checks[0].State.Temp - temp);
+                _error += 0.05 * (off - _error);
+                _lately += 0.2 * (off - _lately);
                 _checked = Math.Min(_checked + 1, 1000000);
                 _checks.RemoveAt(0);
             }

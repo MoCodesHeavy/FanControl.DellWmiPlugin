@@ -775,24 +775,26 @@ namespace FanControl.DellWmiPlugin
         {
             if (_hw.Fans.Count == 0)
                 return "This laptop's BIOS reports no fans.";
+            bool one = _hw.RealFans.Count() == 1;
+            string fans = one ? "fan" : "fans", run = one ? "fan runs" : "fans run";
             if (!_machine.Known)
-                return "The plugin can't find out which model this laptop is, so it only shows the fans.";
+                return "The plugin can't find out which model this laptop is, so it only shows the " + fans + ".";
             if (_failures > 0)
                 return "The BIOS does not answer at the moment. The plugin keeps trying.";
             if (Scanning)
-                return "The plugin is measuring what your fans can do, so they change speed a few times. After that, your choice counts again.";
+                return "The plugin is measuring what your " + fans + " can do, so the speed changes a few times. After that, your choice counts again.";
             if (_hw.Fans.All(f => CurveFor(f) == null))
-                return "The BIOS has the fans, because they are switched off in FanControl.";
+                return "The BIOS has the " + fans + ", because " + (one ? "its control is" : "their controls are") + " switched off in FanControl.";
             if (!_rhythm.Regular)
-                return "FanControl has just started or the laptop has just woken up, so the BIOS has the fans for a few more seconds.";
+                return "FanControl has just started or the laptop has just woken up, so the BIOS has the " + fans + " for a few more seconds.";
             if (_control.LeftAlone)
-                return "This laptop's BIOS does not let go of its fans, so it has them for now. The plugin tries again later.";
+                return "This laptop's BIOS does not let go of the " + fans + ". The plugin tries again later.";
             if (_control.Rescuing)
-                return "Full speed was not enough, so the BIOS has the fans until it is cooler.";
+                return "Full speed was not enough, so the BIOS has the " + fans + " until it is cooler.";
             if (_control.Emergency)
-                return "A part has reached 95 °C, so the fans run at full speed, whatever was picked.";
+                return "A part has reached 95 °C, so the " + run + " at full speed, whatever was picked.";
             if (pick == Pick.Full)
-                return "The fans run at full speed because you asked for it.";
+                return "The " + run + " at full speed because you asked for it.";
 
             float asked = _hw.Fans.Max(f => CurveFor(f) ?? 0);
             string start = "";
